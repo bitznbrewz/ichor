@@ -1,1 +1,4 @@
 * text=auto eol=lf
+*.png binary
+# These optional test and table-generation helpers are outside the Blood runtime.
+tools/*.py linguist-detectable=false

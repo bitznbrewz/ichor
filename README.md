@@ -11,8 +11,9 @@ Ichor ships as one native executable and [seven independently installable Blood 
 Use [Blood 0.0.19](https://github.com/anomalyco/blood) and Git. The first build fetches the pinned Markdown and YAML packages.
 
 ```sh
-git clone --branch v0.1.0 --depth 1 https://github.com/bitznbrewz/ichor.git
+git clone https://github.com/bitznbrewz/ichor.git
 cd ichor
+git switch --detach v0.1.0
 blood pkg fetch
 mkdir -p bin
 blood build --release app.main -o bin/ichor
