@@ -30,8 +30,14 @@ pub fn no_symlinks(raw: str) needs { std.sys.Fs } fails { marrow.Invalid, std.sy
             std.sys.IoError { kind: .NotFound, .. } => return
             _ => ?
         }
-        if stat.kind is .Symlink && !system_alias(path)? {
-            fail marrow.Invalid { message: "refusing to traverse symlink component '$path' in '$raw'" }
+        if stat.kind is .Symlink {
+            if !system_alias(path)? {
+                fail marrow.Invalid { message: "refusing to traverse symlink component '$path' in '$raw'" }
+            }
+            // Inspect the known target and keep checking its descendants
+            // without asking a no-follow filesystem to traverse the alias.
+            path = "/private$path"
+            no_symlinks(path)?
         }
     }
 }
@@ -39,6 +45,7 @@ pub fn no_symlinks(raw: str) needs { std.sys.Fs } fails { marrow.Invalid, std.sy
 pub fn require_directory(raw: str) -> str needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
     no_symlinks(raw)?
     let dir = strip_slashes(raw)
+    if std.sys.Fs.stat(dir)?.kind is .Symlink { dir = std.sys.Fs.resolve(dir)? }
     if !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail marrow.Invalid { message: "expected directory '$dir'" } }
     dir
 }

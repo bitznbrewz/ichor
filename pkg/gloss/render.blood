@@ -24,6 +24,9 @@ pub struct Document {
 /// Render safe HTML and record links, anchors and validation problems in
 /// one pass over the Markdown events. Raw HTML is omitted.
 pub fn render(raw: str, options: Options = Options {}) -> Document {
+    if raw.contains("\r") {
+        return render(raw.replace("\r\n", "\n").replace("\r", "\n"), options)
+    }
     let marker = "gloss-footnote:"
     while raw.contains(marker) { marker.push(":") }
     let r = Render { path: options.path.clone(), marker, cards: options.cards }

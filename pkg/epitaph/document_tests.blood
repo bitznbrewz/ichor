@@ -53,3 +53,22 @@ test "arbitrary YAML-looking text survives quoting" (seed: u64, mut t: std.Tape)
     let data = parse("---\ntitle: $field\n---\n")?
     assert data.text("title", true)? == s
 }
+
+test "explicit YAML tags take precedence over quoting and implicit scalar types" {
+    let d = parse("---\ntitle: !!str true\ndraft: !!str \"false\"\ntags: [!!str 123, !!str null]\nactive: !!bool 'true'\nweight: !!int 0x12\nratio: !!float '1.5'\n---")?
+    assert d.text("title")? == "true"
+    assert d.text("draft")? == "false" && (try d.flag("draft")).is_err()
+    assert d.list("tags")? == ["123", "null"]
+    assert d.flag("active")?
+    assert d.field("weight") is .Number(w) && w == 18.0
+    assert d.field("ratio") is .Number(r) && r == 1.5
+    for field in ["!!int false", "!!bool 0", "!!null no", "!!str [false]", "!custom false", "!!float abc"] {
+        assert (try parse("---\ndraft: $field\n---")).is_err()
+    }
+}
+
+test "string lists reject the same control characters as scalar text" {
+    let d = parse("---\ntags: [\"a\\u0007b\"]\ntitle: \"a\\u0007b\"\n---\nBody")?
+    assert (try d.text("title")).is_err()
+    assert (try d.list("tags")).is_err()
+}

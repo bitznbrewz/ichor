@@ -13,7 +13,7 @@ Use [Blood 0.0.19](https://github.com/anomalyco/blood) and Git. The first build 
 ```sh
 git clone https://github.com/bitznbrewz/ichor.git
 cd ichor
-git switch --detach v0.1.0
+git switch --detach v0.1.1
 blood pkg fetch
 mkdir -p bin
 blood build --release app.main -o bin/ichor
@@ -46,6 +46,8 @@ ichor build --drafts --output preview
 
 The new post lives at `content/a-little-night-music.md`. Change `draft: true` to `draft: false` when ready. Run `ichor build` and deploy the contents of `dist/`. A draft build includes drafts in the listings and feeds, so keep preview output private.
 
+New journals ignore `/preview/` in Git. For an older journal, add `/preview/` to its `.gitignore` before previewing drafts. This rule covers generated files only. Keep private source Markdown out of public repositories too.
+
 See [the publishing guide](docs/publishing.md) for configuration, metadata, validation, fenced blocks and output safety. Run `ichor help build` for command options.
 
 ## Just need Markdown?
@@ -58,7 +60,7 @@ ichor render --frontmatter content/a-little-night-music.md
 You can also use the renderer as a Blood library, with no filesystem access.
 
 ```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.0 --path pkg/gloss --name gloss
+blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/gloss --name gloss
 blood pkg lock
 ```
 

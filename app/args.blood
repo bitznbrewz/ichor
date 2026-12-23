@@ -1,6 +1,6 @@
 namespace app
 
-priv const VERSION: str = "ichor 0.1.0"
+priv const VERSION: str = "ichor 0.1.1"
 priv const USAGE: str = r#"Ichor · a static site generator written in Blood
 
   ichor init [DIR]       Start a journal, optionally with --bare

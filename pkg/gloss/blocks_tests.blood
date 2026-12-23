@@ -5,6 +5,7 @@ test "typed printing card validates every measurement and escapes notes" {
     let html = print_spec(raw)?
     assert html.contains("<dt>Nozzle</dt><dd>0.4 mm</dd>")
     assert html.contains("<dt>Infill</dt><dd>15%</dd>")
+    assert print_spec(raw.replace("15", "-0.0"))?.contains("<dd>0%</dd>")
     assert html.contains("<dd>48 g</dd></div></dl><p class=\"spec-notes\">A &lt; B &amp; C</p></aside>\n")
     for val in ["-1", "0", ".inf", ".nan", "false", "abc", "\"0.4\""] {
         assert (try print_spec(raw.replace("0.4", val))).is_err()

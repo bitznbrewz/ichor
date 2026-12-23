@@ -1,7 +1,6 @@
 namespace epitaph
 
-// yaml.Doc supplies syntax, scalar style and decoded text. Match the OCaml
-// yaml library's implicit scalar types on plain and explicitly tagged scalars.
+// Keep the original site's implicit conversions for untagged plain scalars.
 pub enum Value {
     Missing
     Null
@@ -45,7 +44,23 @@ priv fn scalar_number(raw: str) -> Option<f64> {
     .Some(signed * std.f64.pow(2.0, exponent))
 }
 
+// Explicit tags override both quoting and implicit resolution. Validate the
+// complete tree on input so accessors cannot reinterpret a mistyped flag.
+priv fn tagged_value(doc: yaml.Doc, id: yaml.NodeId, tag: [u8]) -> Option<Value> {
+    if std.bytes.eq(tag, "tag:yaml.org,2002:map") && doc.kind(id) is .Map { return .Some(.Mapping) }
+    if std.bytes.eq(tag, "tag:yaml.org,2002:seq") && doc.kind(id) is .Seq { return .Some(.List(id)) }
+    if !(doc.kind(id) is .Scalar) { return .None }
+    if std.bytes.eq(tag, "tag:yaml.org,2002:str") { return .Some(.Text(doc.as_str(id) ?? "")) }
+    if doc.is_null(id) { return .Some(.Null) }
+    if doc.as_bool(id) is .Some(b) { return .Some(.Bool(b)) }
+    if doc.as_i64(id) is .Some(n) { return .Some(.Number(n.to_f64())) }
+    if doc.as_u64(id) is .Some(n) { return .Some(.Number(n.to_f64())) }
+    if doc.as_f64(id) is .Some(n) { return .Some(.Number(n)) }
+    .None
+}
+
 priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> Value {
+    if doc.tag(id) is .Some(tag) { return tagged_value(doc, id, tag) ?? .Null }
     match doc.kind(id) {
         .Seq => return .List(id)
         .Map => return .Mapping
@@ -53,7 +68,7 @@ priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> Value {
         .Scalar => {}
     }
     let s = doc.as_str(id) ?? ""
-    if !(doc.scalar_style(id) is .Plain) && doc.tag(id).is_none() { return .Text(s) }
+    if !(doc.scalar_style(id) is .Plain) { return .Text(s) }
     match s {
         "" | "~" | "null" | "Null" | "NULL" => .Null
         "y" | "Y" | "yes" | "Yes" | "YES" | "true" | "True" | "TRUE" | "on" | "On" | "ON" => .Bool(true)
@@ -77,6 +92,10 @@ pub fn parse_yaml(raw: str) -> yaml.Doc fails { marrow.Invalid } {
     for i in 0..doc.node_count() {
         let id = yaml.NodeId { idx: i.to_u32() }
         if doc.kind(id) is .Alias { fail marrow.Invalid { message: "YAML aliases are not supported" } }
+        if doc.tag(id) is .Some(tag) && tagged_value(doc, id, tag).is_none() {
+            let name = std.text.from_utf8_slice(tag) ?? "unknown"
+            fail marrow.Invalid { message: "unsupported YAML tag or invalid value for '$name'" }
+        }
         if doc.kind(id) is .Map {
             let child = doc.first_child(id)
             while child is .Some(key) {
@@ -146,6 +165,7 @@ pub fn strings(doc: yaml.Doc, root: yaml.NodeId, key: str) -> Vec<str> fails { m
     while next is .Some(child) {
         let value = yaml_value(doc, child)
         let .Text(s) = value else { fail wrong_type("$key[${items.len()}]", "string", value) }
+        marrow.validate_text(s)?
         items.push(s.clone())
         next = doc.next_child(id, child)
     }

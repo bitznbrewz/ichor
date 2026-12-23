@@ -38,8 +38,24 @@ priv fn label_key(label: str) -> str {
     key
 }
 
-// Use md's own block boundaries so literal definitions in code, HTML or
-// nested callouts never enter the outer scope.
+// A reference definition cannot interrupt ordinary paragraph text. In
+// particular, never replace a literal label with a private destination.
+priv fn definition_end(s: str) -> Option<u64> {
+    if !s.starts_with("[") { return .None }
+    let close = s.find("]") ?? s.len()
+    if close < 2 || close + 1 >= s.len() || s.byte(close + 1) != ':' { return .None }
+    let label = s[1..close]
+    if label.contains("[") || label.ends_with("\\") || label.trim().is_empty() { return .None }
+    let length: u64 = 0
+    for _ in label.chars() {
+        length += 1
+        if length > 999 { return .None }
+    }
+    .Some(close)
+}
+
+// A sequence of adjacent footnote definitions can itself be a single
+// paragraph to md. Leave those blocks available to the note collector.
 priv fn literal_lines(raw: str) -> Set<u64> {
     let result: Set<u64> = Set.new()
     let line: u64 = 0
@@ -47,9 +63,18 @@ priv fn literal_lines(raw: str) -> Set<u64> {
     let bytes: [u8] = raw
     md.parse_events(raw, .Document) { batch, mut _sc =>
         for i in 0..batch.events.len() {
-            if !(batch.events[i] is .Code { .. } | .Raw(_)) { continue }
             let span = batch.sources[i]
             if span.start < offset || span.end <= span.start { continue }
+            match batch.events[i] {
+                .Para { .. } | .Heading { .. } => {
+                    let body = raw[span.start..span.end]
+                    let end = body.find("\n") ?? body.len()
+                    let head = std.text.trim_start(body[0..end])
+                    if head.starts_with("[^") && definition_end(head).is_some() { continue }
+                }
+                .Code { .. } | .Raw(_) | .Table { .. } => {}
+                _ => continue
+            }
             line += std.bytes.count_byte(bytes[offset..span.start], '\n')
             let last = line + std.bytes.count_byte(bytes[span.start..span.end - 1], '\n')
             for n in line..last + 1 { result.insert(n) }
@@ -60,9 +85,27 @@ priv fn literal_lines(raw: str) -> Set<u64> {
 }
 
 priv fn note_continuation(s: str) -> bool {
+    let digits: u64 = 0
+    while digits < s.len() && digits < 9 && std.text.is_ascii_digit(s.byte(digits)) { digits += 1 }
+    if digits > 0 && digits < s.len() && (s.byte(digits) is '.' | ')')
+        && (digits + 1 == s.len() || std.text.is_ascii_space(s.byte(digits + 1))) { return false }
     !s.is_empty() && !s.starts_with("#") && !s.starts_with("[^") && !s.starts_with(">")
-        && !s.starts_with("- ") && !s.starts_with("* ") && !s.starts_with("+ ")
+        && definition_end(s).is_none()
+        && !((s.byte(0) is '-' | '*' | '+') && (s.len() == 1 || std.text.is_ascii_space(s.byte(1))))
         && !s.starts_with("```") && !s.starts_with("~~~") && s != "---" && s != "***"
+}
+
+// Strip the quote container before measuring a continuation's indentation.
+// '>' alone is a blank line inside a quote. A missing '>' ends the quote.
+priv fn quote_prefix(s: str, count: u64) -> Option<u64> {
+    let at: u64 = 0
+    for _ in 0..count {
+        while at < s.len() && (s.byte(at) is ' ' | '\t') { at += 1 }
+        if at == s.len() || s.byte(at) != '>' { return .None }
+        at += 1
+        if at < s.len() && s.byte(at) == ' ' { at += 1 }
+    }
+    .Some(at)
 }
 
 // Turn footnote definitions into private reference definitions. The md
@@ -83,9 +126,7 @@ priv fn collect_notes(mut r: Render, raw: str, first: u64) -> str {
         while line.starts_with(">") {
             line = std.text.trim_start(line[1..line.len()])
         }
-        if !line.starts_with("[") { continue }
-        let end = line.find("]:") ?? line.len()
-        if end == line.len() || end < 2 || line[1..end].contains("[") { continue }
+        let .Some(end) = definition_end(line) else { continue }
         let key = label_key(line[1..end])
         if !line.starts_with("[^") || end < 3 {
             if defs.contains(key) { continue }
@@ -112,20 +153,24 @@ priv fn collect_notes(mut r: Render, raw: str, first: u64) -> str {
         let definition = "${line[0..end + 2]} ${r.marker}${r.notes.len()}"
         lines[at] = "$prefix$definition"
         if !defs.contains(key) { defs.insert(key.clone(), move definition) }
-        let continuation = "$prefix "
+        let quotes = std.bytes.count_byte(prefix, '>')
         while i < lines.len() {
-            let next = lines[i]
+            let .Some(start) = quote_prefix(lines[i], quotes) else { break }
+            let next = lines[i][start..lines[i].len()]
             let blank = next.trim().is_empty()
-            if !blank && next.starts_with(continuation) {
+            let indent: u64 = 0
+            while indent < 4 && indent < next.len() && next.byte(indent) == ' ' { indent += 1 }
+            if indent < 4 && indent < next.len() && next.byte(indent) == '\t' { indent += 1 }
+            if !blank && indent > 0 {
                 text.push("\n")
-                text.push(next[continuation.len()..next.len()])
+                text.push(next[indent..next.len()])
             } else if blank {
                 text.push("\n")
             } else if !previous_blank && note_continuation(next) {
                 text.push("\n$next")
             } else { break }
             previous_blank = blank
-            lines[i] = ""
+            lines[i] = lines[i][0..start].clone()
             i += 1
         }
         r.notes.push(Note { label: key, text, line: first + at, scope })

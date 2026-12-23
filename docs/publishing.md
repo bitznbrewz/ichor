@@ -76,6 +76,8 @@ At midnight the water was still.[^river]
 
 Begin and end the YAML mapping with `---` at column zero. A title and valid `YYYY-MM-DD` date are required. Quote strings that look like YAML booleans, numbers or nulls, including tags such as `"yes"`. Duplicate keys, aliases, merge keys, multiple documents and unknown post fields are rejected. In particular, a misspelled `draft` field cannot silently publish a draft.
 
+Use a Boolean such as `draft: true` or `draft: false`. Both `"false"` and `!!str "false"` are strings. Explicit YAML core tags take precedence over implicit conversion. Unsupported tags and values incompatible with their tag fail validation.
+
 | Field | Meaning |
 | --- | --- |
 | `title` | Nonempty string shown in the page title, listings and feeds |
@@ -105,6 +107,16 @@ tags: ["reading"]
 ## Markdown
 
 Gloss supports headings with stable IDs, footnotes with backlinks, tables, lists, task markers, block quotes and fenced code. Raw HTML is omitted. TeX delimiters and math fences are preserved as escaped math source, with no client-side typesetter bundled.
+
+Start footnote definitions in their own block. A label immediately after a line of paragraph text stays literal. Indent later paragraphs by four spaces or a tab. An unindented list starts outside the note.
+
+```markdown
+The moon was already high.[^moon]
+
+[^moon]: First paragraph.
+
+    A second paragraph in the same note.
+```
 
 An article reserves `top` and `main` for the shell. Repeated headings get suffixes such as `-2` and `-3`. Use `/#posts` for the home listing and `/posts/slug/#heading` for a section in another post. A Markdown image uses a URL such as `![Cover](/images/cover%201.png)`. The corresponding metadata field uses the literal filename.
 
@@ -151,6 +163,8 @@ ichor build --drafts --output preview
 ```
 
 `check` builds the same in-memory plan as `build` and never writes output. It reports source paths, fields and line numbers where available. All posts are parsed, including drafts. Only visible posts enter the link graph and output. A published post linking to a draft fails the ordinary check. A draft-inclusive check can pass in that situation, so run the ordinary check before publication.
+
+Draft builds include unpublished posts in HTML, feeds and the sitemap. Keep that directory private. New journals ignore `/preview/` in Git. Add the same rule to older journals, or ignore the custom directory you pass to `--output`. An ignore rule does not remove files already tracked by Git.
 
 Mirror validates HTTP(S) authorities offline. It checks relative, root-relative, protocol-relative and same-origin absolute references against the output tree. Internal article fragments have to match actual generated IDs. Remote availability, remote fragments and image contents are outside its scope. Images in metadata use literal filenames and recognized image extensions.
 

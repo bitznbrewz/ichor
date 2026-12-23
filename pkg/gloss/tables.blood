@@ -43,7 +43,10 @@ priv fn paragraph(mut r: Render, mut sc: md.Inlines, text: [u8], first: u64, tig
         let end = std.bytes.find_byte(text, start, text.len(), '\n')
         let last = end
         while last > start && (text[last - 1] == ' ' || text[last - 1] == '\t') { last -= 1 }
-        if last < start + 2 || text[last - 1] != '|' || text[last - 2] == '\\' { break }
+        if last < start + 2 || text[last - 1] != '|' { break }
+        let before = last - 1
+        while before > start && text[before - 1] == '\\' { before -= 1 }
+        if (last - 1 - before) % 2 != 0 { break }
         let line = text[start..last]
         let cells: Vec<md.Span> = []
         md.split_table_row(line, mut cells)

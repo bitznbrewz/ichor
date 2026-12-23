@@ -112,3 +112,31 @@ test "reject a misspelled visibility field before a draft can leak" {
     assert error.site.is_none() && error.issues.len() == 1
     assert error.issues[0].message.contains("drfat")
 }
+
+test "a draft flag tagged as a string cannot publish a post" {
+    for flag in ["\"false\"", "!!str \"false\"", "!!int false", "!custom false"] {
+        let post = source("secret", "---\ntitle: Secret\ndate: 2026-01-01\ndraft: $flag\n---\nPrivate")
+        let result = review(config(), [move post])
+        assert result.site.is_none() && !result.issues.is_empty()
+    }
+}
+
+test "site review keeps independent link errors alongside destination collisions" {
+    let post = source("test", "---\ntitle: Test\ndate: 2026-01-01\n---\n[missing](/gone/) [ok](/theme.css)")
+    let result = review(config(), [move post], ["theme.css", "posts/test/index.html", "rss.xml"])
+    assert result.site.is_none()
+    let errors = marrow.report(move result.issues)
+    for path in ["theme.css", "posts/test/index.html", "rss.xml"] {
+        assert errors.contains("duplicate destination: $path")
+    }
+    assert errors.contains("test.md:5 [link]") && errors.contains("/gone/")
+    assert !errors.contains("unknown internal destination \"/theme.css")
+}
+
+test "rendered IPv6 links and images agree with URL validation" {
+    let post = source("test", "---\ntitle: Test\ndate: 2026-01-01\n---\n[Go](https://[::1]:8080/a?b=1&c=2#sec) ![Image](https://[2001:db8::1]/i.png)")
+    let site = plan(config(), [move post])?
+    let html = text(site, "posts/test/index.html")
+    assert html.contains("href=\"https://[::1]:8080/a?b=1&amp;c=2#sec\"")
+    assert html.contains("src=\"https://[2001:db8::1]/i.png\"")
+}

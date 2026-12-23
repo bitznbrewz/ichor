@@ -103,3 +103,19 @@ test "cleanup after a failed stage and restore the previous tree on swap failure
         assert !(std.sys.Fs.exists("backup")?)
     }
 }
+
+test "a known system alias may be the direct parent but user symlinks remain forbidden" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/private/tmp")?
+        std.sys.Fs.symlink("private/tmp", "/tmp")?
+        let dest = Destination { output: "/tmp/journal" }
+        assert publish([text("index.html", "first")], dest)?.is_none()
+        assert read_text("/private/tmp/journal/index.html")? == "first"
+        assert publish([text("index.html", "second")], dest)?.is_none()
+        assert read_text("/private/tmp/journal/index.html")? == "second"
+        std.sys.Fs.symlink("private/tmp", "/other")?
+        assert rejects([], Destination { output: "/other/journal", force: true })
+        assert rejects([], Destination { output: "/tmp/journal", protect: ["/private/tmp/journal"] })
+        assert read_text("/private/tmp/journal/index.html")? == "second"
+    }
+}

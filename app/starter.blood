@@ -83,7 +83,7 @@ priv fn init(root: str, bare: bool) -> str needs { std.sys.Fs } fails { marrow.I
     std.sys.Fs.create_dir_mode(content, 493)?
     std.sys.Fs.create_dir_mode(assets, 493)?
     daywalk.write_new(std.path.join(root, "site.sexp"), SETTINGS)?
-    daywalk.write_new(std.path.join(root, ".gitignore"), "/dist/\n/.daywalk-*\n")?
+    daywalk.write_new(std.path.join(root, ".gitignore"), "/dist/\n/preview/\n/.daywalk-*\n")?
     daywalk.write_new(std.path.join(assets, "site.css"), CUSTOM)?
     if bare {
         daywalk.write_new(std.path.join(content, ".gitkeep"), "")?

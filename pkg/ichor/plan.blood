@@ -38,14 +38,13 @@ priv fn analyze_sources(move sources: Vec<Source>, cards: bool, mut ambiguous: S
     all
 }
 
-priv fn destinations(c: Config, all: Vec<Analyzed>, assets: Vec<str>, ambiguous: Set<str>, drafts: bool) -> mirror.Index fails { marrow.Invalid } {
+priv fn destinations(c: Config, all: Vec<Analyzed>, assets: Vec<str>, ambiguous: Set<str>, drafts: bool, mut issues: Vec<marrow.Diagnostic>) -> mirror.Index fails { marrow.Invalid } {
     let index = mirror.Index.new(c.base)?
     index.page("index.html", ["top", "main", "posts"])?
     for page in ["tags/index.html", "404.html"] { index.page(page, shell_ids())? }
     for path in ["rss.xml", "atom.xml", "sitemap.xml", ".nojekyll", "theme.css", "seal.svg"] {
         index.asset(path)?
     }
-    for path in assets { index.asset(path)? }
     let seen: Set<str> = Set.new()
     for a in all {
         if !visible(a, drafts) { continue }
@@ -62,6 +61,13 @@ priv fn destinations(c: Config, all: Vec<Analyzed>, assets: Vec<str>, ambiguous:
             index.page(path, ids)?
         } else if !(a.content is .External) {
             index.defer_page(path)?
+        }
+    }
+    // Register generated routes first. One invalid asset must not discard
+    // the rest of the index or hide errors in unrelated articles.
+    for path in assets {
+        index.asset(path) catch {
+            marrow.Invalid { message } => marrow.problem(mut issues, "", "output", message)
         }
     }
     index
@@ -137,7 +143,8 @@ pub fn review(config: Config, move sources: Vec<Source>, assets: Vec<str> = [], 
     }
     let ambiguous: Set<str> = Set.new()
     let all = analyze_sources(move sources, c.cards, mut ambiguous, mut issues)
-    let index = field_result(try destinations(c, all, assets, ambiguous, drafts), "", "output", mut issues)
+    let registered = try destinations(c, all, assets, ambiguous, drafts, mut issues)
+    let index = field_result(registered, "", "output", mut issues)
     if index is .Some(idx) { check_links(idx, all, drafts, mut issues) }
     if issues.is_empty() {
         let site = render_plan(c, all, assets, drafts)

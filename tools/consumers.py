@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-TAG = "v0.1.0"
+TAG = "v0.1.1"
 REMOTE = f"github:bitznbrewz/ichor@{TAG}"
 
 

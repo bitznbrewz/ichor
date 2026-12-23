@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree as ET
@@ -68,8 +69,12 @@ def exercise(binary, project):
         assert proc.returncode == (0 if good else 1), (args, proc.stderr)
         return (proc.stdout if good else proc.stderr).decode()
 
-    assert run("--version").strip() == "ichor 0.1.0"
+    assert run("--version").strip() == "ichor 0.1.1"
     assert run("render", "-", stdin=b"**Hello**") == "<p><strong>Hello</strong></p>\n"
+    prose = b"Paragraph\n[^1]: Original text.\n\nSee[^1].\n"
+    assert "Original text." in run("render", "-", stdin=prose)
+    note = b"See[^1].\n\n[^1]: Note.\n---\nAfter."
+    assert run("render", "-", stdin=note) == run("render", "-", stdin=note.replace(b"\n", b"\r\n"))
     assert "invalid UTF-8" in run("render", "-", good=False, stdin=b"\xff")
     run("init")
     run("init", good=False)
@@ -81,24 +86,37 @@ def exercise(binary, project):
     (public / ".hidden").write_text("skip", encoding="utf-8")
     with (content / "last-light.md").open("a", encoding="utf-8") as post:
         post.write("\n![Example](/file%2025%25.png)\n\n<script>bad()</script>\n")
+        post.write("\n[Loopback](https://[::1]:8080/test?a=1&b=2#here)\n")
     run("check")
     assert not output.exists()
     run("build")
     original = snapshot(output)
     check_site(output)
+    article = Page((output / "posts/last-light/index.html").read_text(encoding="utf-8"))
+    assert "https://[::1]:8080/test?a=1&b=2#here" in article.links
     assert (output / image.name).read_bytes() == image.read_bytes()
     assert not (output / ".hidden").exists()
     run("build")
     assert snapshot(output) == original, "Rebuilding changed the output"
     run("new", "A & B", "--date", "2024-02-29", "--tags", "essay,true,essay")
     run("new", "A & B", good=False)
+    run("build", "--drafts", "--output", "preview")
+    assert (project / "preview/posts/a-b/index.html").is_file()
+    assert "/preview/" in (project / ".gitignore").read_text(encoding="utf-8").splitlines()
     run("build", "--drafts")
     assert (output / "posts/a-b/index.html").is_file()
     run("build")
     assert snapshot(output) == original, "Draft changes leaked into the published site"
     bad = content / "bad.md"
+    bad.write_text('---\ntitle: Private\ndate: 2024-03-02\ndraft: !!str "false"\n---\nSecret', encoding="utf-8")
+    assert "[draft]" in run("build", good=False)
+    assert snapshot(output) == original, "Invalid draft metadata replaced the published site"
     bad.write_text("---\ntitle: Missing\ndate: 2024-03-02\n---\n[oops](/#unknown)", encoding="utf-8")
-    assert "bad.md:5 [link]" in run("check", good=False)
+    collision = public / "theme.css"
+    collision.touch()
+    errors = run("check", good=False)
+    assert "bad.md:5 [link]" in errors and "duplicate destination: theme.css" in errors
+    collision.unlink()
     run("build", good=False)
     assert snapshot(output) == original
     bad.unlink()
@@ -116,6 +134,10 @@ def exercise(binary, project):
         (project / "alias").symlink_to("foreign", target_is_directory=True)
         run("build", "--force", "--output", "alias/out", good=False)
         assert not (foreign / "out").exists()
+    if sys.platform == "darwin" and Path("/tmp").is_symlink():
+        with TemporaryDirectory(prefix="ichor-macos-", dir="/tmp") as tmp:
+            run("build", "--output", tmp)
+            assert snapshot(Path(tmp)) == original
     run("init", "empty", "--bare")
     run("build", "--root", "empty", "--output", "out")
     assert "No published posts" in (project / "empty/out/index.html").read_text(encoding="utf-8")

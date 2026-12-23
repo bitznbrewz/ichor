@@ -3,6 +3,7 @@ namespace app
 test "initialize, check without writing, create drafts and rebuild a site in memory" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         assert cli(["init", "journal"]) == 0
+        assert daywalk.read_text("journal/.gitignore")?.lines().contains("/preview/")
         assert cli(["init", "journal"]) == 1
         assert cli(["check", "--root", "journal"]) == 0
         assert !(std.sys.Fs.exists("journal/dist")?)

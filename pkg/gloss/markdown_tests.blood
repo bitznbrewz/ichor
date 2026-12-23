@@ -165,3 +165,83 @@ test "folded multiline destinations, code and note definitions keep original lin
     assert doc.links[3].line == 15 && doc.links[3].target == "/blog/"
     assert doc.html.contains("<a href=\"/blog/\" title=\"News\">ref</a>")
 }
+
+test "a definition inside a paragraph stays literal without leaking the private marker" {
+    for prefix in ["Paragraph\n", "> Paragraph\n> ", "Paragraph\nanother line\n"] {
+        let html = to_html("$prefix[^1]: Original text.\n\nSee[^1].")?
+        assert html.contains("Original text.") && html.contains("See[^1].")
+        assert !html.contains("gloss-footnote:") && !html.contains("doc-endnotes")
+    }
+    let html = to_html("Paragraph\n\n[^1]: Original text.\n\nSee[^1].")?
+    assert html.contains("Original text.") && html.contains("doc-endnotes")
+}
+
+test "line endings do not change footnotes, headings or link locations" {
+    let s = "See[^1].\n\n[^1]: Note line.\n---\nAfter. [x](/x)\n"
+    let lf = render(s)
+    for ending in ["\r\n", "\r"] {
+        let other = render(s.replace("\n", ending))
+        assert other.html == lf.html
+        assert other.links[0].line == 5
+        assert other.html.find("After.")? < other.html.find("doc-endnotes")?
+    }
+}
+
+test "footnote continuation respects indentation, quotes and following lists" {
+    for marker in ["1.", "3)", "-", "+", "*"] {
+        let html = to_html("See[^a].\n\n[^a]: First.\n$marker Outside\n")?
+        assert html.find("Outside")? < html.find("doc-endnotes")?
+    }
+    for indent in ["  ", "\t", "    ", "     "] {
+        let html = to_html("See[^1].\n\n[^1]: First.\n\n${indent}Second.\n")?
+        assert html.contains("<p>First.</p>\n<p>Second.</p>")
+    }
+    let quote = to_html("> See[^a].\n>\n> [^a]: First.\n>\n>   Second.\n\nOutside")?
+    assert quote.contains("<p>First.</p>\n<p>Second.</p>")
+    assert quote.find("Outside")? < quote.find("doc-endnotes")?
+    let code = to_html("See[^1].\n\n[^1]: Note.\n\n        code\n")?
+    assert code.contains("<code>code</code>")
+}
+
+test "math and tildes in prose survive inequalities and literal brackets" {
+    let prose = to_html(r#"When x < 3, the formula is $y = x^2$ and ~~~ink~~~, and x > 5."#)?
+    assert prose.contains(r#"the formula is \(y = x^2\) and ~~~ink~~~"#)
+    assert to_html(r#"Interval [0, 1](note $x + y$ here) ends."#)?.contains(r#"\(x + y\)"#)
+    assert to_html(r#"Unmatched ](literal$x$)."#)?.contains(r#"\(x\)"#)
+    let valid = render(r#"See [link](https://example.org/$x$ "title $y$") and <https://example.org/$z$>."#)
+    assert valid.links[0].target == r#"https://example.org/$x$"#
+    assert valid.links[1].target == r#"https://example.org/$z$"#
+    assert valid.html.contains(r#"title="title $y$""#)
+    let dollars = r#"$$"#
+    assert to_html("${dollars}a  \nb$dollars")? == "<p>\\[a  \nb\\]</p>\n"
+}
+
+test "a closing table pipe respects the parity of preceding backslashes" {
+    let html = to_html("| a | b |\n|---|---|\n| x | foo\\\\|\n")?
+    assert html.contains("<td>foo\\</td>") && !html.contains("<p>")
+    assert to_html("| no | end\\|")?.starts_with("<p>")
+}
+
+test "literal footnote labels in code do not change the next reference style" {
+    let html = to_html("First `[^a]` then [^a][^a] and [^a].\n\n[^a]: Body.")?
+    assert html.contains("then <a href=\"#fn-a\" id=\"ref-1-fn-a\" role=\"doc-noteref\">^a</a> and <sup>")
+}
+
+test "a footnote after an exclamation mark never creates an empty image" {
+    let doc = render("Great![^a]\n\n[^a]: Yes.")
+    assert doc.html.contains("Great!<sup>") && doc.html.contains("<p>Yes.</p>")
+    assert doc.links.is_empty() && !doc.html.contains("<img")
+}
+
+test "plain brackets before a multiline destination do not shift later links" {
+    for first in [
+        "[not a link]", "`]`", "\\]", "[text][missing]", "&#93;", "<https://[::1]>",
+        "[resolved][dest]", "[`x`][dest]", "[^1][]", "[^1][^1]", "[text][^1]"
+    ] {
+        let doc = render("See $first then [real](\n/a\n) and [second](/b)\n\n[dest]: /d\n\n[^1]: Note.", Options { first_line: 5 })
+        let count = doc.links.len()
+        assert count >= 2
+        assert doc.links[count - 2].target == "/a" && doc.links[count - 2].line == 5
+        assert doc.links[count - 1].target == "/b" && doc.links[count - 1].line == 7
+    }
+}

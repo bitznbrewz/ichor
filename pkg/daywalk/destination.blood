@@ -60,7 +60,9 @@ priv fn destination(paths: Destination) -> str needs { std.sys.Fs } fails { marr
         fail marrow.Invalid { message: "output directory conflicts with the publish lock" }
     }
     no_symlinks(clean)?
-    let parent = parent_dir(clean)
+    // Resolve only after vetting every path component. On macOS a trusted
+    // system alias such as /tmp is itself a symlink under a no-follow stat.
+    let parent = std.sys.Fs.resolve(parent_dir(clean))?
     if !(std.sys.Fs.stat(parent)?.kind is .Dir) {
         fail marrow.Invalid { message: "parent of output path is not a directory: $parent" }
     }

@@ -12,6 +12,7 @@ priv fn block_text(doc: yaml.Doc, root: yaml.NodeId, key: str, required: bool, m
 // The reference prints integers without a decimal point, otherwise %g
 // (six significant digits, with trailing zeroes removed).
 priv fn measurement(n: f64) -> str {
+    if n == 0.0 { return "0" }
     if std.f64.trunc(n) == n { return std.text.fmt_f64_fixed(n, 0) }
     let sci = std.text.fmt_f64_sci(n, 5)
     let e = sci.find("e") ?? sci.len()

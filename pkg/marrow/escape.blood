@@ -28,13 +28,32 @@ pub fn static_href(path: str) -> str {
     out
 }
 
-// Cmarkit preserves percent escapes in Markdown destinations, whereas static
-// asset names are literal filesystem paths (a literal % becomes %25).
+// Preserve URL syntax and existing escapes while encoding literal path
+// data. Square brackets only delimit an IPv6 host in the authority.
 pub fn markdown_href(s: str) -> str {
     let scheme = url_scheme(s)
     if !(scheme is "" | "http" | "https" | "mailto" | "tel") && !safe_data(s) { return "" }
+    let after_scheme = if scheme.is_empty() { 0 } else { scheme.len() + 1 }
+    let authority = s[after_scheme..s.len()].starts_with("//")
+    let host = after_scheme + 2
     let out = ""
-    std.enc.push_percent(mut out, s, .Path)
-    out.replace("%3F", "?").replace("%23", "#").replace("%25", "%")
-        .replace("&", "&amp;").replace("'", "&apos;")
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if i >= host && b is '/' | '?' | '#' { authority = false }
+        let piece = match b {
+            '?' | '#' => s[i..i + 1].clone()
+            '[' | ']' if authority && i >= host => s[i..i + 1].clone()
+            '%' if i + 2 < s.len() && std.enc.hex_nibble(s.byte(i + 1)).is_some()
+                && std.enc.hex_nibble(s.byte(i + 2)).is_some() => "%"
+            '&' => "&amp;"
+            '\'' => "&apos;"
+            _ => continue
+        }
+        std.enc.push_percent(mut out, s[start..i], .Path)
+        out.push(piece)
+        start = i + 1
+    }
+    std.enc.push_percent(mut out, s[start..s.len()], .Path)
+    out
 }
