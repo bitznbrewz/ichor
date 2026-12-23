@@ -1,13 +1,7 @@
 Package {
     name: "app"
-    version: "0.1.1"
+    version: "0.1.2"
     entry: "app.main"
     caps: [.Fs, .Stdio, .Clock, .Env]
-    deps: [
-        Dep { name: "ichor" }
-        Dep { name: "marrow" }
-        Dep { name: "daywalk", caps: [.Fs] }
-        Dep { name: "gloss" }
-        Dep { name: "epitaph" }
-    ]
+    deps: [Dep { name: "ichor" }]
 }

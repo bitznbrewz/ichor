@@ -3,22 +3,22 @@ namespace app
 test "initialize, check without writing, create drafts and rebuild a site in memory" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         assert cli(["init", "journal"]) == 0
-        assert daywalk.read_text("journal/.gitignore")?.lines().contains("/preview/")
+        assert read_text("journal/.gitignore")?.lines().contains("/preview/")
         assert cli(["init", "journal"]) == 1
         assert cli(["check", "--root", "journal"]) == 0
         assert !(std.sys.Fs.exists("journal/dist")?)
         assert cli(["new", "The long night", "--root", "journal", "--tags", "ink,yes,ink"]) == 0
-        let markdown = daywalk.read_text("journal/content/the-long-night.md")?
+        let markdown = read_text("journal/content/the-long-night.md")?
         assert markdown.contains("date: 1970-01-01") && markdown.contains("tags: [\"ink\", \"yes\"]")
         assert cli(["new", "Other", "--root", "journal", "--slug", "the-long-night"]) == 1
-        assert daywalk.read_text("journal/content/the-long-night.md")? == markdown
+        assert read_text("journal/content/the-long-night.md")? == markdown
         assert cli(["build", "--root", "journal", "--drafts"]) == 0
         assert std.sys.Fs.exists("journal/dist/posts/the-long-night/index.html")?
         assert cli(["build", "--root", "journal"]) == 0
         assert !(std.sys.Fs.exists("journal/dist/posts/the-long-night/index.html")?)
         assert std.sys.Stdio.Capture.stdout_text()?.contains("2 posts, 2 articles, 3 tags")
         assert std.sys.Stdio.Capture.stderr_text()?.contains("post already exists")
-        let html = daywalk.read_text("journal/dist/posts/tiny-programs/index.html")?
+        let html = read_text("journal/dist/posts/tiny-programs/index.html")?
         assert html.contains("tok-kw") && html.contains("callout-tip")
     }
 }
@@ -27,12 +27,12 @@ test "build failure never replaces the last good site" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         assert cli(["init", "--bare"]) == 0
         assert cli(["build", "--output", "html"]) == 0
-        let home = daywalk.read_text("html/index.html")?
+        let home = read_text("html/index.html")?
         assert home.contains("No published posts")
         std.sys.write_text("content/bad.md", "---\ntitle: Bad\ndate: 2020-01-01\n---\n[wrong](/#oops)")?
         assert cli(["build", "--output", "html"]) == 1
         assert std.sys.Stdio.Capture.stderr_text()?.contains("content/bad.md:5 [link]")
-        assert daywalk.read_text("html/index.html")? == home
+        assert read_text("html/index.html")? == home
         assert !(std.sys.Fs.exists("html/posts/bad")?)
     }
 }

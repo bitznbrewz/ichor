@@ -1,6 +1,6 @@
 namespace app
 
-priv const VERSION: str = "ichor 0.1.1"
+priv const VERSION: str = "ichor 0.1.2"
 priv const USAGE: str = r#"Ichor · a static site generator written in Blood
 
   ichor init [DIR]       Start a journal, optionally with --bare
@@ -32,12 +32,12 @@ priv struct Args {
     operand: Option<str> = .None
 }
 
-priv fn command_name(s: str) -> str fails { marrow.Invalid } {
+priv fn command_name(s: str) -> str fails { ichor.Invalid } {
     match s {
         "check" | "build" | "init" | "help" | "new" | "version" | "render" => s.clone()
         "--version" | "-V" => "version"
         "--help" | "-h" => "help"
-        _ => fail marrow.Invalid { message: "unknown command '$s'. Try 'ichor help'." }
+        _ => fail ichor.Invalid { message: "unknown command '$s'. Try 'ichor help'." }
     }
 }
 
@@ -52,7 +52,7 @@ priv fn accepts(command: str, key: str) -> bool {
     }
 }
 
-priv fn parse_args(args: Vec<str>) -> Args fails { marrow.Invalid } {
+priv fn parse_args(args: Vec<str>) -> Args fails { ichor.Invalid } {
     if args.is_empty() { return Args { command: "help" } }
     let command = command_name(args[0])?
     let parsed = Args { command: command.clone() }
@@ -64,17 +64,17 @@ priv fn parse_args(args: Vec<str>) -> Args fails { marrow.Invalid } {
         if options && s == "--" { options = false; continue }
         if !options || !s.starts_with("-") || s == "-" {
             if parsed.operand.is_some() || !(command is "new" | "help" | "render" | "init") {
-                fail marrow.Invalid { message: "unexpected argument '$s'" }
+                fail ichor.Invalid { message: "unexpected argument '$s'" }
             }
             parsed.operand = .Some(if command == "help" { command_name(s)? } else { s.clone() })
             continue
         }
         if s is "--help" | "-h" { return Args { command: "help", operand: .Some(command.clone()) } }
-        if !accepts(command, s) { fail marrow.Invalid { message: "unknown option '$s' for $command" } }
-        if parsed.flags.contains(s) { fail marrow.Invalid { message: "repeated option '$s'" } }
+        if !accepts(command, s) { fail ichor.Invalid { message: "unknown option '$s' for $command" } }
+        if parsed.flags.contains(s) { fail ichor.Invalid { message: "repeated option '$s'" } }
         let value = if s is "--root" | "--slug" | "--date" | "--tags" | "--output" {
-            if i == args.len() || args[i].starts_with("--") || marrow.strip(args[i]).is_empty() {
-                fail marrow.Invalid { message: "missing value for $s" }
+            if i == args.len() || args[i].starts_with("--") || ichor.strip(args[i]).is_empty() {
+                fail ichor.Invalid { message: "missing value for $s" }
             }
             i += 1
             args[i - 1].clone()
@@ -82,7 +82,7 @@ priv fn parse_args(args: Vec<str>) -> Args fails { marrow.Invalid } {
         parsed.flags.insert(s.clone(), move value)
     }
     if (command is "new" | "render") && parsed.operand.is_none() {
-        fail marrow.Invalid { message: usage(command) }
+        fail ichor.Invalid { message: usage(command) }
     }
     parsed
 }

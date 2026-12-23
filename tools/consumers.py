@@ -1,4 +1,4 @@
-"""Install each tagged library in isolation and exercise its public API."""
+"""Test the documented root install from independent, capability-free clients."""
 
 import argparse
 import os
@@ -9,24 +9,24 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-TAG = "v0.1.1"
+TAG = "v" + re.search(r'version: "([^"]+)"', (ROOT / "package.blood").read_text(encoding="utf-8"))[1]
 REMOTE = f"github:bitznbrewz/ichor@{TAG}"
 
 
 def examples():
-    """Run the exact Blood examples from the guide, never arbitrary shell code."""
-    guide = (ROOT / "docs/libraries.md").read_text(encoding="utf-8")
-    examples = re.findall(r"```sh\n(blood pkg add .*?)blood pkg lock\n```\n\n```blood\n(.*?)```", guide, re.S)
-    if len(examples) != 9:
-        raise SystemExit("Expected nine installable examples in docs/libraries.md")
-    for commands, code in examples:
-        packages = []
-        for line in commands.splitlines():
-            match = re.fullmatch(rf"blood pkg add {re.escape(REMOTE)} --path pkg/([a-z]+) --name \1( --caps Fs)?", line)
-            if not match or bool(match[2]) != (match[1] == "daywalk"):
-                raise SystemExit(f"Unexpected install instruction: {line}")
-            packages.append(match[1])
-        yield packages, code
+    """Run fenced Blood examples. Only accept the documented install command."""
+    for filename in ("README.md", "docs/libraries.md"):
+        guide = (ROOT / filename).read_text(encoding="utf-8")
+        installs = re.findall(r"^blood pkg add .*$", guide, re.M)
+        if installs != [f"blood pkg add {REMOTE}"]:
+            raise SystemExit(f"Expected one root install in {filename}, got {installs}")
+        blocks = re.findall(r"^```blood\n(.*?)^```$", guide, re.M | re.S)
+        if not blocks:
+            raise SystemExit(f"No executable examples in {filename}")
+        for block in blocks:
+            if not block.startswith("namespace reader\n"):
+                raise SystemExit(f"Expected a standalone test in {filename}")
+            yield block
 
 
 def run(cwd, *args, env=None):
@@ -58,22 +58,31 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory(prefix="ichor-clients-") as tmp:
         base = Path(tmp).resolve()
-        source = [REMOTE] if args.github else local_tag(base / "source")
+        source = [REMOTE] if args.github else local_tag(base / "ichor")
         env = os.environ.copy()
         if not args.github:
             env["BLOOD_PKG_ALLOW_LOCAL"] = "1"
-        for packages, code in examples():
-            directory = base / "-".join(packages)
-            run(base, "blood", "new", directory.name, "--name", "reader", "--lib", env=env)
-            (directory / "example_tests.blood").write_text(code, encoding="utf-8")
-            for name in packages:
-                caps = ["--caps", "Fs"] if name == "daywalk" else []
-                run(directory, "blood", "pkg", "add", *source, "--path", "pkg/" + name,
-                    "--name", name, *caps, env=env)
+        blocks = list(examples())
+        # "mirror" used to collide with a transitive package of that name.
+        for name in ("reader", "mirror"):
+            directory = base / name
+            run(base, "blood", "new", name, "--lib", env=env)
+            package = directory / "package.blood"
+            if name == "mirror":
+                # Exercise an explicit empty capability set as well as the
+                # toolchain's default manifest, which omits this field.
+                package.write_text('Package { name: "mirror", version: "0.1.0", caps: [] }\n', encoding="utf-8")
+            for index, code in enumerate(blocks):
+                test = directory / f"example_{index}_tests.blood"
+                test.write_text(code.replace("namespace reader", f"namespace {name}", 1), encoding="utf-8")
+            run(directory, "blood", "pkg", "add", *source, env=env)
             run(directory, "blood", "pkg", "lock", env=env)
+            manifest = package.read_text(encoding="utf-8")
+            if ".Fs" in manifest or manifest.count("Dep {") != 1 or 'name: "ichor"' not in manifest:
+                raise SystemExit(f"Expected a single root dependency without capabilities in {name}")
             run(directory, "blood", "check", env=env)
             run(directory, "blood", "test", "--frozen", env=env)
-            print("Passed: " + " ".join(packages), flush=True)
+            print(f"Passed {len(blocks)} examples in {name} with ichor {TAG}", flush=True)
 
 
 if __name__ == "__main__":

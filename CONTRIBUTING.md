@@ -29,16 +29,17 @@ The property tests use `std.Tape` in the VM. The native runs exclude those tests
 
 The host smoke test creates a temporary journal, checks actual output links and IDs, parses the XML, compares repeated builds byte for byte and exercises failed publication. Pass a binary path to test a different build.
 
-The consumer test reads the executable examples from [the library guide](docs/libraries.md). It creates an isolated Git tag from tracked files, so stage new files before running it. It then builds a new Blood library for each example and uses the package manager to install exactly the dependencies listed. Run `python3 tools/consumers.py --github` to test the public Git tag instead.
+The consumer test installs the root package from a disposable Git tag and runs the Blood examples in [the README](README.md) and [the library guide](docs/libraries.md). It copies tracked files, including staged additions and current edits. It also checks a client named `mirror` for regressions in dependency naming. Use `python3 tools/consumers.py --github` after publishing to verify the public tag.
 
 ## Where changes belong
 
-- `app/` owns command-line arguments, stdin, the clock and the starter project.
-- `pkg/ichor/` owns the project schema, links between pages, listings, feeds, HTML and CSS. Keep the planner independent of filesystem access.
-- `pkg/gloss/` turns Markdown events into HTML and records IDs, references and source positions. The generated Unicode case-fold and punctuation tables have a [separate notice](pkg/gloss/UNICODE-LICENSE.txt). Rebuild them with `python3.15 tools/unicode.py` using Unicode 17.0.0.
-- `pkg/epitaph/` and `pkg/fangs/` parse their respective formats without imposing the site’s schema.
-- `pkg/mirror/` validates an in-memory index. Checks must work offline.
-- `pkg/daywalk/` handles filesystem effects. Add a `std.sys.MemFs` test for a new success or failure path.
-- `pkg/marrow/` contains the shared data types, validation and escaping functions.
+The workspace contains one pure library at the root and a CLI under `app/`. Keep `package.blood` free of filesystem capabilities. All code that reads or writes files belongs in the CLI.
 
-For an API change, update the corresponding guide examples and include a failing-input test. Keep example sites and test data independent of private content.
+- `src/site/` contains the site schema, planner, routes, feeds, HTML and CSS. `src/config/` contains the private S-expression parser behind `ichor.parse_config`.
+- `src/common/` holds shared Ichor types, validation, escaping and diagnostics.
+- `src/markdown/` renders Markdown and collects anchors, links and source locations. Rebuild its Unicode 17.0.0 tables with `python3.15 tools/unicode.py`. Retain the [Unicode license](src/markdown/UNICODE-LICENSE.txt).
+- `src/frontmatter/` parses metadata and YAML records. Keep YAML implementation types private.
+- `src/links/` validates an in-memory index offline.
+- `app/` owns argument handling, stdin, clock access and scaffolding. `app/publish/` loads assets and stages output replacement. Cover new filesystem paths with `std.sys.MemFs` tests and keep the existing output marker and lock compatible.
+
+For an API change, update the guide and include a failing-input test. Keep examples and fixtures independent of private content.

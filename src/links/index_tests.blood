@@ -1,0 +1,42 @@
+namespace ichor.links
+
+test "fragment checking works at any route depth and preserves file URLs" {
+    let site = Index.new("https://example.org")?
+    let page = "docs/primer.html"
+    site.page("index.html", ["home"])?
+    site.page(page, ["start", "café"])?
+    site.page("docs/other/index.html", ["top"])?
+    site.asset("img/50%.png")?
+    site.asset("css/main.css")?
+    for url in [
+        "#start", "?q=hi#caf%C3%A9", "other/#top", "./other#top", "../#home",
+        "https://EXAMPLE.ORG:443/#home", "//example.org/docs/other/#top", "https://remote.example/whatever"
+    ] {
+        site.check(page, ichor.Link { target: url.clone() })?
+    }
+    site.check(page, ichor.Link { target: "../img/50%25.png", image: true })?
+    for url in ["#bad", "other/#start", "/docs/#bad", "/%2e%2e/", "//example.org:443/dead", "javascript:void"] {
+        assert (try site.check(page, ichor.Link { target: url.clone() })).is_err()
+    }
+    for url in ["#start", "/css/main.css", "/img/50%25.png#%ZZ", "/docs/primer.html", "mailto:a@b"] {
+        assert (try site.check(page, ichor.Link { target: url.clone(), image: true })).is_err()
+    }
+}
+
+test "duplicates, deferred destinations, diagnostics and unsafe segments" {
+    let site = Index.new("https://example.org")?
+    site.page("index.html")?
+    site.defer_page("incomplete/index.html")?
+    assert (try site.page("invalid", ["x", "x"])).is_err()
+    assert (try site.asset("index.html")).is_err()
+    assert (try site.asset("../outside")).is_err()
+    let issues: Vec<ichor.Diagnostic> = []
+    site.inspect("post.md", "index.html", [
+        ichor.Link { target: "incomplete/#unknown" }
+        ichor.Link { target: "bad", line: 7 }
+        ichor.Link { target: "incomplete/", line: 9, image: true }
+    ], mut issues)
+    assert issues.len() == 2
+    assert issues[0].line == 7 && issues[1].field == "image"
+    assert (try Index.new("https://example.org/path")).is_err()
+}

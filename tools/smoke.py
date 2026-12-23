@@ -69,7 +69,7 @@ def exercise(binary, project):
         assert proc.returncode == (0 if good else 1), (args, proc.stderr)
         return (proc.stdout if good else proc.stderr).decode()
 
-    assert run("--version").strip() == "ichor 0.1.1"
+    assert run("--version").strip() == "ichor 0.1.2"
     assert run("render", "-", stdin=b"**Hello**") == "<p><strong>Hello</strong></p>\n"
     prose = b"Paragraph\n[^1]: Original text.\n\nSee[^1].\n"
     assert "Original text." in run("render", "-", stdin=prose)
@@ -82,7 +82,10 @@ def exercise(binary, project):
     content = project / "content"
     public = project / "public"
     image = public / "file 25%.png"
-    image.write_bytes(bytes(range(256)))
+    image.write_bytes(bytes(range(256)) * 4097)
+    (public / "empty.bin").touch()
+    if os.name == "posix":
+        image.chmod(0o755)
     (public / ".hidden").write_text("skip", encoding="utf-8")
     with (content / "last-light.md").open("a", encoding="utf-8") as post:
         post.write("\n![Example](/file%2025%25.png)\n\n<script>bad()</script>\n")
@@ -95,6 +98,9 @@ def exercise(binary, project):
     article = Page((output / "posts/last-light/index.html").read_text(encoding="utf-8"))
     assert "https://[::1]:8080/test?a=1&b=2#here" in article.links
     assert (output / image.name).read_bytes() == image.read_bytes()
+    assert (output / "empty.bin").read_bytes() == b""
+    if os.name == "posix":
+        assert not (output / image.name).stat().st_mode & 0o111
     assert not (output / ".hidden").exists()
     run("build")
     assert snapshot(output) == original, "Rebuilding changed the output"

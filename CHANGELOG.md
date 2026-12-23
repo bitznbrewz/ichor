@@ -1,8 +1,14 @@
 # Changelog
 
-## v0.1.1
+## v0.1.2
 
-This patch keeps the seven existing package paths and the CLI commands.
+### One library and one CLI
+
+**Breaking change for library users.** Install `github:bitznbrewz/ichor@v0.1.2` once at the repository root. Plan sites with `ichor` and use `ichor.markdown`, `ichor.frontmatter` and `ichor.links` independently. Shared types live under `ichor`. The configuration parser is private and filesystem publishing now belongs to the CLI.
+
+The library needs no filesystem permissions. Existing CLI commands, project files, output markers and locks remain compatible. See the [migration guide](docs/libraries.md#upgrading-from-v010) for the old package names and replacements.
+
+### Fixes
 
 - Keep paragraph text intact when a footnote-like label follows it. Handle quoted and indented notes, ordered lists, adjacent punctuation, code spans and line endings consistently.
 - Preserve TeX around inequalities, invalid link syntax and trailing spaces. Count backslashes before a table’s closing pipe and report the right line after multiline destinations.
@@ -10,6 +16,7 @@ This patch keeps the seven existing package paths and the CLI commands.
 - Respect explicit YAML types, reject invalid tags and validate list text. A string such as `!!str "false"` cannot act as a draft flag.
 - Report asset collisions alongside independent link errors. New projects ignore `/preview/`. Add this rule to existing projects if you use `--drafts --output preview`.
 - Allow the macOS `/tmp` alias as an output parent while rejecting arbitrary symlinks and protected paths.
+- Copy media through the filesystem without loading the whole asset into the renderer.
 - Display zero infill as `0%` even when the input is negative zero.
 
 ## v0.1.0

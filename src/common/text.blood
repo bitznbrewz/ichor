@@ -1,0 +1,128 @@
+namespace ichor
+
+// Invalid input is recoverable. The planner collects independent problems and
+// the CLI reports them together, in source order, before opening any output.
+pub struct Invalid { pub message: str }
+
+@derive(Eq, Ord)
+pub struct Diagnostic {
+    pub path: str
+    pub line: u64 = 0
+    pub field: str
+    pub message: str
+}
+
+pub fn problem(mut issues: Vec<Diagnostic>, path: str, field: str, message: str, line: u64 = 0) {
+    issues.push(Diagnostic { path: path.clone(), line, field: field.clone(), message: message.clone() })
+}
+
+pub fn report(move issues: Vec<Diagnostic>) -> str {
+    issues.sort()
+    let lines: Vec<str> = []
+    for d in issues {
+        let path = if d.path.is_empty() { "<site>" } else { d.path.clone() }
+        let where_ = if d.line == 0 { path } else { "$path:${d.line}" }
+        lines.push("$where_ [${d.field}]: ${d.message}")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Trim ASCII whitespace, including vertical tab.
+pub fn strip(s: str) -> str {
+    std.text.trim_bytes(s) { b => b == 11 || std.text.is_ascii_space(b) }
+}
+
+pub fn validate_text(s: str, yaml_controls: bool = false) fails { Invalid } {
+    for c in s.chars() {
+        if (c < 32 && c != 9 && c != 10 && c != 13) || c == 0xfffe || c == 0xffff {
+            fail Invalid { message: "text contains XML-incompatible Unicode scalar U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)}" }
+        }
+        if yaml_controls && c >= 127 && c <= 159 {
+            fail Invalid { message: "text contains YAML-restricted control character" }
+        }
+    }
+}
+
+pub fn validate_name(s: str, tag: bool = false) fails { Invalid } {
+    let kind = if tag { "tag" } else { "slug" }
+    if s.is_empty() { fail Invalid { message: "$kind must not be empty" } }
+    if s.len() > 100 { fail Invalid { message: "$kind exceeds maximum length (100)" } }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) { continue }
+        if b != '-' && (tag || b != '_') {
+            fail Invalid { message: "$kind contains invalid characters: $s" }
+        }
+        if i == 0 || i + 1 == s.len() {
+            fail Invalid { message: "$kind must not begin or end with a separator: $s" }
+        }
+        if tag && s.byte(i - 1) == '-' {
+            fail Invalid { message: "tag must not contain consecutive hyphens: $s" }
+        }
+    }
+}
+
+pub fn suggest_slug(title: str) -> str fails { Invalid } {
+    let out = ""
+    let dash = false
+    for i in 0..title.len() {
+        let b = title.byte(i)
+        if std.text.is_ascii_alnum(b) {
+            if dash { out.push("-") }
+            std.text.push_char(mut out, std.text.Char(std.text.ascii_lower(b).to_u32()))
+            dash = false
+        } else {
+            dash = !out.is_empty()
+        }
+    }
+    if out.is_empty() {
+        fail Invalid { message: "cannot derive slug from title with no ASCII alphanumeric characters" }
+    }
+    validate_name(out)?
+    out
+}
+
+pub fn validate_path(s: str) fails { Invalid } {
+    if s.is_empty() || s.starts_with("/") || s.contains("\\") || std.path.has_win_prefix(s) {
+        fail Invalid { message: "invalid relative path '$s'" }
+    }
+    for c in s.chars() {
+        if c < 32 || c == 127 { fail Invalid { message: "control character in relative path" } }
+    }
+    for segment in s.split("/") {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            fail Invalid { message: "relative path contains an empty or traversal segment: '$s'" }
+        }
+    }
+}
+
+priv fn sorted_tags(raw: Vec<str>) -> Vec<str> fails { Invalid } {
+    let tags: Set<str> = Set.new()
+    for name in raw {
+        let tag = strip(name)
+        validate_name(tag, true)?
+        tags.insert(move tag)
+    }
+    let result = tags.items_view().to_vec()
+    result.sort()
+    result
+}
+
+priv fn iso_date(s: str) -> std.time.Date fails { Invalid } {
+    let trimmed = strip(s)
+    if trimmed.len() != 10 || trimmed.byte(4) != '-' || trimmed.byte(7) != '-' {
+        fail Invalid { message: "date must be in YYYY-MM-DD format: $trimmed" }
+    }
+    std.time.parse_date(trimmed) catch {
+        std.Malformed { .. } => fail Invalid { message: "invalid calendar date: $trimmed" }
+    }
+}
+
+
+// Templates, attributes and Markdown have different quoting rules.
+pub fn escape_text(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+pub fn escape_markdown(s: str) -> str { escape_text(s).replace("\"", "&quot;") }
+pub fn escape_attr(s: str) -> str { escape_markdown(s).replace("'", "&#39;") }

@@ -1,0 +1,61 @@
+/// S-expression trees and strict string records.
+namespace ichor
+
+priv enum Expression {
+    Atom(str)
+    List(Vec<Expression>)
+}
+
+/// Read zero or more expressions. Line, nested block and #; comments are ignored.
+priv fn parse_expressions(input: str) -> Vec<Expression> fails { Invalid } {
+    let tokens = tokenize(input.replace("\r\n", "\n"))?
+    let parents: Vec<Vec<Expression>> = []
+    let values: Vec<Expression> = []
+    for token in tokens {
+        match token {
+            .Open => parents.push(std.mem.take(mut values))
+            .Close => {
+                let parent = parents.pop() catch {
+                    NotFound { .. } => fail Invalid { message: "unexpected closing parenthesis" }
+                }
+                parent.push(.List(move values))
+                values = parent
+            }
+            .Atom(value) => values.push(.Atom(value.clone()))
+            .Discard => {}
+        }
+    }
+    if !parents.is_empty() { fail Invalid { message: "unclosed list" } }
+    values
+}
+
+/// Require one top-level expression.
+priv fn parse_expression(input: str) -> Expression fails { Invalid } {
+    let roots = parse_expressions(input)?
+    if roots.len() != 1 { fail Invalid { message: "expected exactly one expression" } }
+    roots.pop() catch { NotFound { .. } => fail Invalid { message: "empty input" } }
+}
+
+/// Decode ((key value) ...) without trimming values, coercing types or
+/// silently replacing duplicate keys.
+priv fn config_record(input: str) -> Map<str, str> fails { Invalid } {
+    let root = parse_expression(input)?
+    let .List(entries) = root else { fail Invalid { message: "expected a list of pairs" } }
+    let fields: Map<str, str> = Map.new()
+    for entry in entries {
+        let .List(pair) = entry else { fail Invalid { message: "expected a (key value) pair" } }
+        if pair.len() != 2 { fail Invalid { message: "expected two values per pair" } }
+        let .Atom(key) = pair[0] else { fail Invalid { message: "expected an atom for the key" } }
+        let .Atom(value) = pair[1] else { fail Invalid { message: "expected an atom for $key" } }
+        if fields.contains(key) { fail Invalid { message: "duplicate key $key" } }
+        fields.insert(key.clone(), value.clone())
+    }
+    fields
+}
+
+/// Quote a string as one atom. Parentheses and semicolons are literal in it.
+priv fn quote_atom(s: str) -> str {
+    let escaped = s.replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+    "\"$escaped\""
+}

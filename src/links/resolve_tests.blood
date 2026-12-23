@@ -1,0 +1,24 @@
+namespace ichor.links
+
+test "URL paths resolve from an article and reject encoded traversal before normalization" {
+    assert candidates("blog/alpha/index.html", "../../a%20b.png")? == ["a b.png", "a b.png/index.html"]
+    assert candidates("blog/alpha/index.html", "/blog/../tags/")? == ["tags/index.html"]
+    assert candidates("blog/alpha/index.html", "./?a=1")? == ["blog/alpha/index.html"]
+    assert candidates("blog/alpha/index.html", "?q")? == ["blog/alpha/index.html"]
+    for path in ["/%2e/", "/%2E%2e/", "/.%2e/", "/%5C/", "/a%2Fb", "/%00", "/%ZZ", "/%"] {
+        assert (try candidates("blog/alpha/index.html", path)).is_err()
+    }
+}
+
+test "authority classification checks same-origin targets and restricts images" {
+    let site = parse_url("https://example.org")?.origin
+    for target in ["https://example.org:443/#main", "//EXAMPLE.ORG#main", "/#main"] {
+        assert internal_target(site, ichor.Link { target: target.clone(), line: 1, image: false })? == .Some("/#main")
+    }
+    for target in ["mailto:test@example.org", "tel:123", "https://example.org:444/", "http://example.org"] {
+        assert internal_target(site, ichor.Link { target: target.clone(), line: 1, image: false })?.is_none()
+    }
+    for target in ["javascript:/", "tel:123", "https:/bad", "//", " /a", "/a ", "data:text/html,bad"] {
+        assert (try internal_target(site, ichor.Link { target: target.clone(), line: 1, image: true })).is_err()
+    }
+}

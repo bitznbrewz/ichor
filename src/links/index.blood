@@ -1,0 +1,110 @@
+/// Offline validation of references against the planned output tree.
+namespace ichor.links
+
+pub struct Index {
+    priv origin: Origin
+    priv pages: Map<str, Set<str>> = Map.new()
+    priv assets: Set<str> = Set.new()
+    priv deferred: Set<str> = Set.new()
+}
+
+/// The base must be a plain HTTP(S) origin with no path, query or fragment.
+pub fn Index.new(base: str) -> Index fails { ichor.Invalid } {
+    let url = parse_url(base)?
+    if !url.suffix.is_empty() && url.suffix != "/" {
+        fail ichor.Invalid { message: "expected an HTTP(S) origin, e.g. https://example.org" }
+    }
+    Index { origin: url.origin }
+}
+
+/// Register an output filename (e.g. docs/start/index.html) and its actual IDs.
+pub fn Index.page(mut index: Index, path: str, ids: Vec<str> = []) fails { ichor.Invalid } {
+    ichor.validate_path(path)?
+    if index.assets.contains(path) || index.pages.contains(path) {
+        fail ichor.Invalid { message: "duplicate destination: $path" }
+    }
+    let anchors: Set<str> = Set.new()
+    for id in ids {
+        if id.is_empty() || !anchors.insert(id.clone()) {
+            fail ichor.Invalid { message: "empty or duplicate ID '$id' in $path" }
+        }
+    }
+    index.pages.insert(path.clone(), move anchors)
+}
+
+/// Register a literal file name. Percent decoding happens only in links.
+pub fn Index.asset(mut index: Index, path: str) fails { ichor.Invalid } {
+    ichor.validate_path(path)?
+    if index.pages.contains(path) || !index.assets.insert(path.clone()) {
+        fail ichor.Invalid { message: "duplicate destination: $path" }
+    }
+}
+
+/// Suppress cascading unknown-page errors for a document that already
+/// failed to parse. Deferred paths never count as image assets.
+pub fn Index.defer_page(mut index: Index, path: str) fails { ichor.Invalid } {
+    ichor.validate_path(path)?
+    let _ = index.deferred.insert(path.clone())
+}
+
+/// Check a literal path in image metadata, without URL decoding it.
+pub fn Index.image(index: Index, path: str) fails { ichor.Invalid } {
+    if !index.assets.contains(path) {
+        fail ichor.Invalid { message: "missing image asset '/$path'" }
+    }
+    if !image_path(path) {
+        fail ichor.Invalid { message: "expected an image asset at '/$path'" }
+    }
+}
+
+/// Validate a Markdown link or image. Remote HTTP(S) authorities are parsed,
+/// never fetched. Same-origin URLs also undergo local destination checks.
+pub fn Index.check(index: Index, page: str, link: ichor.Link) fails { ichor.Invalid } {
+    let .Some(dest) = internal_target(index.origin, link)? else { return }
+    let hash = dest.find("#") ?? dest.len()
+    let target = link.target
+    if link.image && hash == 0 {
+        fail ichor.Invalid { message: "image destination cannot be a bare fragment: \"$target\"" }
+    }
+    let paths = candidates(page, dest[0..hash])?
+    if !link.image {
+        for path in paths {
+            if index.pages.get_view(path) is .Some(ids) {
+                if hash < dest.len() {
+                    let id = fragment(dest[hash + 1..dest.len()], target)?
+                    if !ids.contains(id) {
+                        fail ichor.Invalid { message: "unknown fragment '#$id' in destination \"$target\"" }
+                    }
+                }
+                return
+            }
+        }
+    }
+    for path in paths {
+        if index.assets.contains(path) {
+            if link.image { index.image(path)? }
+            if hash < dest.len() { fragment(dest[hash + 1..dest.len()], target)? }
+            return
+        }
+    }
+    if link.image { fail ichor.Invalid { message: "unknown internal image asset \"$target\"" } }
+    for path in paths { if index.deferred.contains(path) { return } }
+    fail ichor.Invalid { message: "unknown internal destination \"$target\"" }
+}
+
+/// Accumulate every independent diagnostic in source order.
+pub fn Index.inspect(index: Index, path: str, page: str, links: Vec<ichor.Link>, mut issues: Vec<ichor.Diagnostic>) {
+    for link in links {
+        index.check(page, link) catch {
+            ichor.Invalid { message } => {
+                let field = if link.image { "image" } else { "link" }
+                ichor.problem(mut issues, path, field, message, link.line)
+            }
+        }
+    }
+}
+
+/// Check one URL without constructing a source-located link.
+pub fn Index.link(index: Index, page: str, target: str, image: bool = false) fails { ichor.Invalid } {
+    index.check(page, ichor.Link { target: target.clone(), image })?
+}

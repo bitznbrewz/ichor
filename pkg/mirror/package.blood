@@ -1,8 +1,0 @@
-Package {
-    name: "mirror"
-    version: "0.1.1"
-    caps: []
-    deps: [
-        Dep { name: "marrow" }
-    ]
-}

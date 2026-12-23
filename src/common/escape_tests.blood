@@ -1,0 +1,35 @@
+namespace ichor
+
+test "asset names and destinations use distinct percent-encoding rules" {
+    assert static_href("a%20b.png") == "/a%2520b.png"
+    assert static_href("img/é & b.png") == "/img/%C3%A9%20&%20b.png"
+    assert markdown_href("/é?a=%20&b=2#ok") == "/%C3%A9?a=%20&amp;b=2#ok"
+    assert markdown_href("FiLe:///") == ""
+    assert markdown_href("data:image/png;base64,abc") == "data:image/png;base64,abc"
+    assert !safe_data("data:image/PNG;base64,abc")
+    assert !safe_data("data:image/png;base64")
+}
+
+test "URL escaping distinguishes IPv6 brackets, path data and percent sequences" {
+    assert markdown_href("https://[::1]:99/[a]/é#b") == "https://[::1]:99/%5Ba%5D/%C3%A9#b"
+    assert markdown_href("//[2001:db8::1]/a?x=1&b=2") == "//[2001:db8::1]/a?x=1&amp;b=2"
+    assert markdown_href("a%2f%20%?x=%q2&b=%25#'") == "a%2f%20%25?x=%25q2&amp;b=%25#&apos;"
+    assert markdown_href("https://example.org/%C3%A9/file%") == "https://example.org/%C3%A9/file%25"
+    assert markdown_href("https://example.org/a?foo=\"<&") == "https://example.org/a?foo=%22%3C&amp;"
+}
+
+test "IPv6 hosts and encoded asset paths survive Markdown escaping together" {
+    let origin = "https://[2001:db8::1]:8080"
+    let parts = ["a", "b", " ", "/", "%", "%2F", "?", "#", "[", "]", "é", "☾", "\"", "<", ">"]
+    for a in parts {
+        for b in parts {
+            let name = "media/$a$b/file.png"
+            let url = "$origin${static_href(name)}"
+            let href = markdown_href(url)
+            assert href == url
+            let decoded = ""
+            std.enc.push_percent_decode(mut decoded, href[origin.len() + 1..href.len()])?
+            assert decoded == name
+        }
+    }
+}

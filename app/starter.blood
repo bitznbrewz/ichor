@@ -69,12 +69,12 @@ priv const CUSTOM: str = r##"/* Your overrides load after the built-in theme. Ed
 */
 "##
 
-priv fn init(root: str, bare: bool) -> str needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
-    daywalk.no_symlinks(root)?
+priv fn init(root: str, bare: bool) -> str needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    no_symlinks(root)?
     if std.sys.Fs.exists(root)? {
-        for entry in daywalk.list_dir(root)? {
+        for entry in list_dir(root)? {
             if entry.name != ".git" {
-                fail marrow.Invalid { message: "choose an empty directory for init: $root" }
+                fail ichor.Invalid { message: "choose an empty directory for init: $root" }
             }
         }
     } else { std.sys.Fs.make_dir_all(root)? }
@@ -82,14 +82,14 @@ priv fn init(root: str, bare: bool) -> str needs { std.sys.Fs } fails { marrow.I
     let assets = std.path.join(root, "public")
     std.sys.Fs.create_dir_mode(content, 493)?
     std.sys.Fs.create_dir_mode(assets, 493)?
-    daywalk.write_new(std.path.join(root, "site.sexp"), SETTINGS)?
-    daywalk.write_new(std.path.join(root, ".gitignore"), "/dist/\n/preview/\n/.daywalk-*\n")?
-    daywalk.write_new(std.path.join(assets, "site.css"), CUSTOM)?
+    write_new(std.path.join(root, "site.sexp"), SETTINGS)?
+    write_new(std.path.join(root, ".gitignore"), "/dist/\n/preview/\n/.daywalk-*\n")?
+    write_new(std.path.join(assets, "site.css"), CUSTOM)?
     if bare {
-        daywalk.write_new(std.path.join(content, ".gitkeep"), "")?
+        write_new(std.path.join(content, ".gitkeep"), "")?
     } else {
-        daywalk.write_new(std.path.join(content, "last-light.md"), FIRST)?
-        daywalk.write_new(std.path.join(content, "tiny-programs.md"), SECOND)?
+        write_new(std.path.join(content, "last-light.md"), FIRST)?
+        write_new(std.path.join(content, "tiny-programs.md"), SECOND)?
     }
     "Created $root. Set title and base_url in site.sexp, then run 'ichor build' in that directory."
 }

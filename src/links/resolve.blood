@@ -1,0 +1,87 @@
+namespace ichor.links
+
+priv fn image_path(path: str) -> bool {
+    let i = path.rfind(".") ?? path.len()
+    match std.text.ascii_lower_str(path[i..path.len()].clone()) {
+        ".png" | ".jpg" | ".jpeg" | ".gif" | ".webp" | ".svg" | ".avif" | ".ico" => true
+        _ => false
+    }
+}
+
+priv fn internal_target(site: Origin, link: ichor.Link) -> Option<str> fails { ichor.Invalid } {
+    let s = link.target
+    if s.is_empty() { fail ichor.Invalid { message: "empty link destination" } }
+    if std.text.is_ascii_space(s.byte(0)) || std.text.is_ascii_space(s.byte(s.len() - 1)) {
+        fail ichor.Invalid { message: "destination contains leading or trailing whitespace: \"$s\"" }
+    }
+    let scheme = ichor.url_scheme(s)
+    if scheme == "http" || scheme == "https" || s.starts_with("//") {
+        let url = if s.starts_with("//") { "${site.scheme}:$s" } else { s.clone() }
+        let parsed = parse_url(url) catch {
+            ichor.Invalid { message } => fail ichor.Invalid { message: "invalid URL \"$s\": $message" }
+        }
+        if parsed.origin != site { return .None }
+        if parsed.suffix.starts_with("/") { return .Some(parsed.suffix) }
+        return .Some("/${parsed.suffix}")
+    }
+    let reason = match scheme {
+        "" => return .Some(s.clone())
+        "data" => {
+            if ichor.safe_data(s) { return .None }
+            "data (unsafe or malformed data:image URI)"
+        }
+        "mailto" | "tel" => {
+            if !link.image { return .None }
+            "$scheme (not valid for image)"
+        }
+        _ => scheme
+    }
+    fail ichor.Invalid { message: "unsafe or unsupported URI scheme '$reason' in \"$s\"" }
+}
+
+priv fn decode_uri(s: str) -> str fails { ichor.Invalid } {
+    let out = ""
+    std.enc.push_percent_decode(mut out, s) catch {
+        std.Malformed { .. } => fail ichor.Invalid { message: "malformed percent-encoding in URI: $s" }
+    }
+    out
+}
+
+// Resolve against the directory of the source page. Only literal dots are
+// navigation. An encoded slash or dot must never change the resolved path.
+priv fn candidates(page: str, raw: str) -> Vec<str> fails { ichor.Invalid } {
+    let path = raw[0..raw.find("?") ?? raw.len()].clone()
+    ichor.validate_path(page)?
+    if path.is_empty() { return [page.clone()] }
+    let parts: Vec<str> = []
+    if !path.starts_with("/") {
+        parts = page.split("/")
+        parts.truncate(parts.len() - 1)
+    }
+    for seg in std.text.split_views(path, "/") {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." {
+            if !parts.is_empty() { parts.truncate(parts.len() - 1) }
+            continue
+        }
+        let name = decode_uri(seg)?
+        if name == "." || name == ".." || name.contains("/") || name.contains("\\") || name.contains("\x00") {
+            fail ichor.Invalid { message: "percent-encoded path segment is unsafe or invalid: $seg" }
+        }
+        parts.push(move name)
+    }
+    if parts.is_empty() { return ["index.html"] }
+    let rel = std.text.join(parts, "/")
+    let index = "$rel/index.html"
+    if path.ends_with("/") || path.ends_with("/.") || path.ends_with("/..") || path == "." || path == ".." {
+        return [index]
+    }
+    [rel, index]
+}
+
+priv fn fragment(raw: str, target: str) -> str fails { ichor.Invalid } {
+    if raw.is_empty() { fail ichor.Invalid { message: "empty fragment in \"$target\"" } }
+    decode_uri(raw) catch {
+        ichor.Invalid { .. } => fail ichor.Invalid { message: "malformed percent-encoding in fragment in \"$target\"" }
+    }
+}

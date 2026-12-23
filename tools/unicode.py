@@ -23,8 +23,8 @@ def table(name, typ, entries):
     return f"priv const {name}: [{typ}; {len(entries)}] = [\n" + "\n".join(rows) + "\n]\n"
 
 
-Path(__file__).resolve().parents[1].joinpath("pkg/gloss/unicode.blood").write_text(
-    "// Generated from Unicode 17.0.0 by tools/unicode.py. Do not edit.\nnamespace gloss\n\n"
+Path(__file__).resolve().parents[1].joinpath("src/markdown/unicode.blood").write_text(
+    "// Generated from Unicode 17.0.0 by tools/unicode.py. Do not edit.\nnamespace ichor.markdown\n\n"
     + table("SYMBOL_BOUNDS", "u32", bounds) + "\n"
     + table("FOLD_KEYS", "u32", keys) + "\n"
     + table("FOLD_VALUES", "str", values),

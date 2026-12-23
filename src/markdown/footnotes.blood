@@ -1,0 +1,258 @@
+namespace ichor.markdown
+
+priv struct Note {
+    label: str
+    text: str
+    line: u64
+    scope: u64
+    number: u64 = 0
+    id: str = ""
+    refs: Vec<str> = []
+    html: str = ""
+}
+
+priv struct Render {
+    path: str
+    marker: str
+    cards: bool
+    anchors: Anchors = Anchors {}
+    links: Vec<ichor.Link> = []
+    issues: Vec<ichor.Diagnostic> = []
+    notes: Vec<Note> = []
+    scopes: Vec<Map<str, str>> = []
+    pending: Vec<u64> = []
+}
+
+priv fn label_key(label: str) -> str {
+    let key = ""
+    let blank = false
+    for cp in label.chars() {
+        if cp == 32 || cp == 9 || cp == 10 || cp == 13 {
+            blank = !key.is_empty()
+            continue
+        }
+        if blank { key.push(" ") }
+        blank = false
+        push_folded(mut key, cp)
+    }
+    key
+}
+
+// A reference definition cannot interrupt ordinary paragraph text. In
+// particular, never replace a literal label with a private destination.
+priv fn definition_end(s: str) -> Option<u64> {
+    if !s.starts_with("[") { return .None }
+    let close = s.find("]") ?? s.len()
+    if close < 2 || close + 1 >= s.len() || s.byte(close + 1) != ':' { return .None }
+    let label = s[1..close]
+    if label.contains("[") || label.ends_with("\\") || label.trim().is_empty() { return .None }
+    let length: u64 = 0
+    for _ in label.chars() {
+        length += 1
+        if length > 999 { return .None }
+    }
+    .Some(close)
+}
+
+// A sequence of adjacent footnote definitions can itself be a single
+// paragraph to md. Leave those blocks available to the note collector.
+priv fn literal_lines(raw: str) -> Set<u64> {
+    let result: Set<u64> = Set.new()
+    let line: u64 = 0
+    let offset: u64 = 0
+    let bytes: [u8] = raw
+    md.parse_events(raw, .Document) { batch, mut _sc =>
+        for i in 0..batch.events.len() {
+            let span = batch.sources[i]
+            if span.start < offset || span.end <= span.start { continue }
+            match batch.events[i] {
+                .Para { .. } | .Heading { .. } => {
+                    let body = raw[span.start..span.end]
+                    let end = body.find("\n") ?? body.len()
+                    let head = std.text.trim_start(body[0..end])
+                    if head.starts_with("[^") && definition_end(head).is_some() { continue }
+                }
+                .Code { .. } | .Raw(_) | .Table { .. } => {}
+                _ => continue
+            }
+            line += std.bytes.count_byte(bytes[offset..span.start], '\n')
+            let last = line + std.bytes.count_byte(bytes[span.start..span.end - 1], '\n')
+            for n in line..last + 1 { result.insert(n) }
+            offset = span.start
+        }
+    }
+    result
+}
+
+priv fn note_continuation(s: str) -> bool {
+    let digits: u64 = 0
+    while digits < s.len() && digits < 9 && std.text.is_ascii_digit(s.byte(digits)) { digits += 1 }
+    if digits > 0 && digits < s.len() && (s.byte(digits) is '.' | ')')
+        && (digits + 1 == s.len() || std.text.is_ascii_space(s.byte(digits + 1))) { return false }
+    !s.is_empty() && !s.starts_with("#") && !s.starts_with("[^") && !s.starts_with(">")
+        && definition_end(s).is_none()
+        && !((s.byte(0) is '-' | '*' | '+') && (s.len() == 1 || std.text.is_ascii_space(s.byte(1))))
+        && !s.starts_with("```") && !s.starts_with("~~~") && s != "---" && s != "***"
+}
+
+// Strip the quote container before measuring a continuation's indentation.
+// '>' alone is a blank line inside a quote. A missing '>' ends the quote.
+priv fn quote_prefix(s: str, count: u64) -> Option<u64> {
+    let at: u64 = 0
+    for _ in 0..count {
+        while at < s.len() && (s.byte(at) is ' ' | '\t') { at += 1 }
+        if at == s.len() || s.byte(at) != '>' { return .None }
+        at += 1
+        if at < s.len() && s.byte(at) == ' ' { at += 1 }
+    }
+    .Some(at)
+}
+
+// Turn footnote definitions into private reference definitions. The md
+// parser then handles escaping, code spans, forward references and labels.
+// Preserve every newline so source spans still identify the original lines.
+priv fn collect_notes(mut r: Render, raw: str, first: u64) -> str {
+    if !raw.contains("[^") || !raw.contains("]:") { return raw.clone() }
+    let protected = literal_lines(raw)
+    let lines = raw.split("\n")
+    let scope = r.scopes.len()
+    let defs: Map<str, str> = Map.new()
+    let i: u64 = 0
+    while i < lines.len() {
+        let at = i
+        i += 1
+        if protected.contains(at) { continue }
+        let line = std.text.trim_start(lines[at])
+        while line.starts_with(">") {
+            line = std.text.trim_start(line[1..line.len()])
+        }
+        let .Some(end) = definition_end(line) else { continue }
+        let key = label_key(line[1..end])
+        if !line.starts_with("[^") || end < 3 {
+            if defs.contains(key) { continue }
+            let definition = line.clone()
+            let next = i
+            if line[end + 2..line.len()].trim().is_empty() {
+                if next >= lines.len() || lines[next].trim().is_empty() { continue }
+                definition.push("\n${lines[next]}")
+                next += 1
+            }
+            if next < lines.len() {
+                let title = lines[next].trim()
+                if title.starts_with("\"") || title.starts_with("'") || title.starts_with("(") {
+                    definition.push("\n${lines[next]}")
+                }
+            }
+            defs.insert(move key, move definition)
+            continue
+        }
+        let indent = lines[at].len() - line.len()
+        let prefix = lines[at][0..indent].clone()
+        let text = line[end + 2..line.len()].clone()
+        let previous_blank = text.trim().is_empty()
+        let definition = "${line[0..end + 2]} ${r.marker}${r.notes.len()}"
+        lines[at] = "$prefix$definition"
+        if !defs.contains(key) { defs.insert(key.clone(), move definition) }
+        let quotes = std.bytes.count_byte(prefix, '>')
+        while i < lines.len() {
+            let .Some(start) = quote_prefix(lines[i], quotes) else { break }
+            let next = lines[i][start..lines[i].len()]
+            let blank = next.trim().is_empty()
+            let indent: u64 = 0
+            while indent < 4 && indent < next.len() && next.byte(indent) == ' ' { indent += 1 }
+            if indent < 4 && indent < next.len() && next.byte(indent) == '\t' { indent += 1 }
+            if !blank && indent > 0 {
+                text.push("\n")
+                text.push(next[indent..next.len()])
+            } else if blank {
+                text.push("\n")
+            } else if !previous_blank && note_continuation(next) {
+                text.push("\n$next")
+            } else { break }
+            previous_blank = blank
+            lines[i] = lines[i][0..start].clone()
+            i += 1
+        }
+        r.notes.push(Note { label: key, text, line: first + at, scope })
+    }
+    r.scopes.push(move defs)
+    std.text.join(lines, "\n")
+}
+
+// Feed only referenced definitions back into a note. A long chain of notes
+// should not cause md to reparse the entire dictionary for every body.
+// Prefixing also keeps definitions out of an unterminated code fence.
+priv fn note_definitions(raw: str, scope: Map<str, str>) -> str {
+    let defs = ""
+    let start: u64 = 0
+    let seen: Set<str> = Set.new()
+    for i in 0..raw.len() {
+        if raw.byte(i) == '[' { start = i + 1 }
+        if raw.byte(i) != ']' || start == 0 { continue }
+        let key = label_key(raw[start..i])
+        if scope.get_view(key) is .Some(definition) && seen.insert(key.clone()) {
+            defs.push("$definition\n")
+        }
+        start = 0
+    }
+    if !defs.is_empty() { defs.push("\n") }
+    defs
+}
+
+priv fn note_index(r: Render, target: str) -> Option<u64> {
+    if !target.starts_with(r.marker) { return .None }
+    let index = std.num.parse_u64(target[r.marker.len()..target.len()]) ?? r.notes.len()
+    if index >= r.notes.len() { .None } else { .Some(index) }
+}
+
+// Number on first reference, including references discovered in other
+// notes. Register before rendering the body so cycles terminate.
+priv fn note_link(mut r: Render, index: u64, full: bool, inner: str) -> str {
+    if r.notes[index].number == 0 {
+        let base = note_base(r.notes[index].label)
+        let id = allocate(mut r.anchors, base)
+        r.pending.push(index)
+        r.notes[index].id = id
+        r.notes[index].number = r.pending.len()
+    }
+    let id = r.notes[index].id.clone()
+    let count = r.notes[index].refs.len() + 1
+    let ref_id = allocate(mut r.anchors, "ref-$count-$id")
+    r.notes[index].refs.push(ref_id.clone())
+    let attrs = "href=\"#$id\" id=\"$ref_id\" role=\"doc-noteref\""
+    if full {
+        return "<a $attrs>$inner</a>"
+    }
+    "<sup><a $attrs class=\"fn-label\">${r.notes[index].number}</a></sup>"
+}
+
+priv fn endnotes(mut r: Render, mut out: str) {
+    if r.pending.is_empty() { return }
+    // Drain the queue before emitting any backlinks. A later note may
+    // introduce another reference to an already-rendered body.
+    let pos: u64 = 0
+    while pos < r.pending.len() {
+        let index = r.pending[pos]
+        let line = r.notes[index].line
+        let scope = r.notes[index].scope
+        let raw = std.mem.take(mut r.notes[index].text)
+        let body = note_definitions(raw, r.scopes[scope])
+        let prefix = body.len()
+        body.push(raw)
+        let html = render_blocks(mut r, body, line, 0, prefix)
+        r.notes[index].html = html
+        pos += 1
+    }
+    out.push("<section role=\"doc-endnotes\"><ol>\n")
+    for index in r.pending {
+        let n = r.notes[index]
+        out.push("<li id=\"${n.id}\">\n${n.html}<span>")
+        for i in 0..n.refs.len() {
+            out.push("<a href=\"#${n.refs[i]}\" role=\"doc-backlink\" class=\"fn-label\">↩")
+            if n.refs.len() > 1 { out.push("<sup>${i + 1}</sup>") }
+            out.push("</a>")
+        }
+        out.push("</span></li>\n")
+    }
+    out.push("</ol></section>\n")
+}

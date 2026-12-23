@@ -2,7 +2,7 @@
 
 A static site generator written in [Blood](https://github.com/anomalyco/blood). Turn Markdown into a journal with tag archives, highlighted code, footnotes, RSS, Atom and a sitemap. Run the whole site through a link checker before replacing a single file.
 
-Ichor ships as one native executable and [seven independently installable Blood libraries](docs/libraries.md). The starter uses local CSS, inline artwork and system fonts. It needs no JavaScript or network connection to render.
+Ichor ships as one native executable and [one Blood library](docs/libraries.md). The starter uses local CSS, inline artwork and system fonts. It needs no JavaScript or network connection to render.
 
 ![The Night Letters starter, with a castle silhouetted against a red moon and a list of posts](docs/starter.png)
 
@@ -13,7 +13,7 @@ Use [Blood 0.0.19](https://github.com/anomalyco/blood) and Git. The first build 
 ```sh
 git clone https://github.com/bitznbrewz/ichor.git
 cd ichor
-git switch --detach v0.1.1
+git switch --detach v0.1.2
 blood pkg fetch
 mkdir -p bin
 blood build --release app.main -o bin/ichor
@@ -57,33 +57,40 @@ printf '## After midnight\n\nHello, **reader**.\n' | ichor render -
 ichor render --frontmatter content/a-little-night-music.md
 ```
 
-You can also use the renderer as a Blood library, with no filesystem access.
+## Use the library
+
+Add Ichor once to a Blood project. Rendering, frontmatter, link checks and site planning all work without filesystem or network permissions.
 
 ```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/gloss --name gloss
+blood pkg add github:bitznbrewz/ichor@v0.1.2
 blood pkg lock
 ```
 
 ```blood
-let doc = gloss.render("## Main\n\n[Jump](#main-2)", gloss.Options { reserved_ids: ["main"] })
-assert doc.ids.contains("main-2")
-assert doc.links[0].target == "#main-2"
+namespace reader
+
+test "render a post and check its fragment" {
+    let post = ichor.frontmatter.parse("---\ntitle: Notes\n---\n## Main\n\n[Jump](#main)")?
+    let body = ichor.markdown.render(post.body)
+    let index = ichor.links.Index.new("https://example.org")?
+    index.page("index.html", body.ids.items_view().to_vec())?
+    index.check("index.html", body.links[0])?
+}
 ```
 
-## Packages
+| Task | Start with |
+| --- | --- |
+| Plan a site or collect diagnostics | `ichor.plan`, `ichor.review` |
+| Read the project settings or generate a draft | `ichor.parse_config`, `ichor.draft` |
+| Render Markdown and collect links and IDs | `ichor.markdown.render` |
+| Read typed YAML metadata | `ichor.frontmatter.parse` |
+| Check links and images offline | `ichor.links.Index` |
+| Write a site to disk | `ichor build` in the CLI |
 
-| Package | Use it for | Capabilities |
-| --- | --- | --- |
-| [Ichor](pkg/ichor) | Build a complete site plan from strings | None |
-| [Fangs](pkg/fangs) | Read S-expressions and strict key-value records | None |
-| [Epitaph](pkg/epitaph) | Separate YAML metadata from Markdown and keep source locations | None |
-| [Gloss](pkg/gloss) | Render Markdown and collect links, headings and diagnostics | None |
-| [Mirror](pkg/mirror) | Check URLs, local files, image paths and fragments offline | None |
-| [Marrow](pkg/marrow) | Validate paths and dates, escape text and describe output files | None |
-| [Daywalk](pkg/daywalk) | Load assets, stage a directory and restore a failed swap | `Fs` |
+Upgrading from the original seven packages? [See the migration guide](docs/libraries.md#upgrading-from-v010). The CLI commands and existing output directories continue to work.
 
 [Library examples](docs/libraries.md) · [Contributing and tests](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
 
 ## License
 
-[MIT](LICENSE). The generated Unicode tables in Gloss also carry the [Unicode License v3](pkg/gloss/UNICODE-LICENSE.txt).
+[MIT](LICENSE). The generated Unicode tables also carry the [Unicode License v3](src/markdown/UNICODE-LICENSE.txt).

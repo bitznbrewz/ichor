@@ -1,198 +1,126 @@
-# Ichor as a library
+# Ichor as a Blood library
 
-[Home](../README.md) · [Publishing guide](publishing.md)
+[Home](../README.md) · [Publishing guide](publishing.md) · [Migration](#upgrading-from-v010)
 
-All seven packages live in one Git repository. Install only the packages you call directly. Blood resolves the workspace dependencies at the same commit. Version `v0.1.1` targets the Blood 0.0.19 toolchain.
+One dependency provides the site planner, Markdown renderer, YAML reader and offline link index. Ichor v0.1.2 targets Blood 0.0.19. The library declares `caps: []`. The CLI handles filesystem access, including safe directory replacement.
 
-Each example below is a standalone test. Start a fresh library, choose an example and run its installation commands. Save the Blood block as `example_tests.blood` next to `package.blood`, then run `blood test`. Commit the generated `package.lock` in your own project for reproducible installs.
+## Install
+
+Start a new library or run the last two commands in an existing project.
 
 ```sh
 blood new reader --lib
 cd reader
-```
-
-All packages except Daywalk declare `caps: []`. Daywalk requires an explicit `--caps Fs` grant. Its functions use `needs { std.sys.Fs }`, so a test can use `std.sys.MemFs` and a native program can use `std.sys.Host`. No package needs network access to build a site.
-
-## Fangs
-
-Read general lists and atoms with `parse` or `parse_many`. For simple config, `record` requires one list of key-value pairs and rejects duplicate keys. Quoted atoms support escapes. Line comments, nested block comments and expression comments are recognized. Use `quote` to serialize a string as one atom. Parse failures carry a `fangs.Error` with a `message` field.
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/fangs --name fangs
+blood pkg add github:bitznbrewz/ichor@v0.1.2
 blood pkg lock
 ```
+
+Save any example below as `example_tests.blood` next to `package.blood` and run `blood test`. For an existing project, use its namespace in place of `reader`. Commit `package.lock` for reproducible installs.
+
+## Plan a site
+
+`ichor.plan` accepts a configuration, owned sources, optional public asset names and an optional `drafts` flag. It returns sorted files and a summary. Invalid input raises `ichor.Invalid`.
 
 ```blood
 namespace reader
 
-test "read a configuration record" {
-    let fields = fangs.record("((title \"The circular ruins\"))")?
-    assert fields.get("title")? == "The circular ruins"
-    assert (try fangs.parse("(open")).is_err()
+test "plan a whole site in memory" {
+    let cfg = ichor.parse_config("((title Notes)(base_url https://example.org))")?
+    let post = ichor.source("first", "---\ntitle: Notes\ndate: 2026-02-01\n---\n## Hello")
+    let site = ichor.plan(cfg, [move post], ["site.css"])?
+    assert site.summary.articles == 1 && site.summary.assets == 1
+    let found = false
+    for file in site.files {
+        if file.path == "posts/first/index.html" && file.data is .Generated(html) {
+            found = html.contains("id=\"hello\"")
+        }
+    }
+    assert found
 }
 ```
 
-## Marrow
+Each `ichor.Output` has a relative `path` and an `ichor.Artifact`. The planner emits `.Generated(text)` for rendered files and `.Asset` for files the publisher should copy from the public directory. A custom publisher can supply `.Binary(bytes)`. Use `ichor build` to stage and replace a site on disk.
 
-Shared utilities cover names, dates, output paths, escaping and source locations. `marrow.Invalid` carries a message. A `marrow.Diagnostic` adds a source path, field and optional one-based line. `marrow.report` sorts and formats a vector of diagnostics. `validate_outputs` rejects path traversal, duplicates, case collisions and file-versus-directory conflicts.
+## Collect diagnostics
 
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/marrow --name marrow
-blood pkg lock
-```
+Use `ichor.review` to inspect problems individually. A failed review never exposes a partial plan. `ichor.source` derives a diagnostic path from the slug. Supply an `ichor.Source` with a custom path to point back to your own input.
 
 ```blood
 namespace reader
 
-test "derive a safe slug" {
-    assert marrow.suggest_slug("Hello, Moon!")? == "hello-moon"
-    assert marrow.escape_text("A < B") == "A &lt; B"
-    assert (try marrow.validate_path("../outside")).is_err()
+test "review independent errors in one pass" {
+    let cfg = ichor.Config { title: "Notes", base: "https://example.org" }
+    let post = ichor.source("lost", "---\ntitle: Lost\ndate: 2026-01-01\n---\n[Gone](/gone/)")
+    let result = ichor.review(cfg, [move post], ["theme.css"])
+    assert result.site.is_none()
+    let errors = ichor.report(move result.issues)
+    assert errors.contains("duplicate destination") && errors.contains("lost.md:5 [link]")
 }
 ```
 
-## Epitaph
+## Create and read drafts
 
-Read a single YAML mapping between column-zero `---` delimiters. `body` is the remainder, with CRLF normalized. `line` is its first line in the original file. `text`, `flag` and `list` enforce the requested type. `keys` yields top-level keys in source order. `field` distinguishes missing, null, text, numeric, Boolean and collection values. `quote` escapes one YAML string. Epitaph is independent of Ichor’s post schema.
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/epitaph --name epitaph
-blood pkg lock
-```
+The YAML delimiters must start in column zero. Fields have typed accessors. A missing flag uses its default and a missing list returns an empty vector. Use `field` to distinguish missing values, nulls, strings, numbers, flags, lists and mappings. The first line of the body is one-based.
 
 ```blood
 namespace reader
 
-test "inspect YAML frontmatter" {
-    let doc = epitaph.parse("---\ntitle: Notes\ntags: [print]\n---\nThe body.")?
-    assert doc.line == 5 && doc.text("title")? == "Notes"
-    assert doc.list("tags")? == ["print"] && !doc.flag("draft")?
+test "generate frontmatter without touching the filesystem" {
+    let slug = ichor.suggest_slug("Hello, Moon!")?
+    let source = ichor.draft("Hello, Moon!", "2026-01-01", ["ink", "yes"])?
+    let post = ichor.frontmatter.parse(source)?
+    assert slug == "hello-moon" && post.flag("draft")?
+    assert post.text("title", true)? == "Hello, Moon!"
+    assert post.list("tags")? == ["ink", "yes"]
+    assert post.field("tags") is .List && post.field("other") is .Missing
 }
 ```
 
-## Gloss
+## Render Markdown
 
-`render` returns HTML, heading IDs, all emitted IDs, source-located links and diagnostics. Use `options.path` and `options.first_line` to preserve positions after processing frontmatter. `to_html` raises `marrow.Invalid` on rendering diagnostics. Raw HTML is omitted. Use Mirror for cross-document link validation. Set `cards: true` for [the optional domain-specific fences](publishing.md#markdown).
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/gloss --name gloss
-blood pkg lock
-```
+`ichor.markdown.render` returns HTML, headings, every emitted ID, source-located links and diagnostics. Reserve IDs already present in a page template to avoid duplicate anchors. `to_html` returns just the HTML and fails on diagnostics. Raw HTML is omitted. Set `cards: true` for the [optional domain-specific fences](publishing.md#markdown).
 
 ```blood
 namespace reader
 
-test "reserve an ID in the surrounding HTML" {
-    let doc = gloss.render("## Main\n\n[Jump](#main-2)", gloss.Options { reserved_ids: ["main"] })
+test "reserve page IDs and render fragments" {
+    let doc = ichor.markdown.render("## Main\n\n[Jump](#main-2)", ichor.markdown.Options {
+        reserved_ids: ["main"]
+    })
     assert doc.ids.contains("main-2") && doc.links[0].target == "#main-2"
-    assert gloss.to_html("**bold**")?.contains("<strong>bold</strong>")
+    assert ichor.markdown.to_html("**bold**")?.contains("<strong>bold</strong>")
 }
 ```
 
-## Mirror
+## Check links and images
 
-Register literal output filenames and the IDs on each page with `page`. Register files with `asset`. A check resolves the target against the referring output filename, normalizes HTTP origins and checks internal fragments. Pass `true` as the third argument to `link` for an image. Checks never fetch external hosts. `defer_page` lets a failed parse suppress cascading unknown-page diagnostics.
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/mirror --name mirror
-blood pkg lock
-```
+Register output filenames with `page` or `asset`. Fragment checks use the IDs actually emitted by the renderer. The optional third argument to `link` marks an image. The index parses remote HTTP(S) authorities and checks same-origin destinations without making network requests.
 
 ```blood
 namespace reader
 
-test "check a URL against a site index" {
-    let index = mirror.Index.new("https://example.org")?
+test "check a URL against the site" {
+    let index = ichor.links.Index.new("https://example.org")?
     index.page("index.html", ["start"])?
+    index.asset("cover.png")?
     index.link("index.html", "https://EXAMPLE.org:443/#start")?
+    index.link("index.html", "/cover.png", true)?
     assert (try index.link("index.html", "#absent")).is_err()
 }
 ```
 
-## Daywalk
+## Keep original line numbers
 
-`publish` accepts a vector of outputs and a `Destination`. `text` creates a text output. Add Marrow as a direct dependency to construct `marrow.Output` with `.Binary(bytes)` or `.Asset`. Provide an `assets` root for asset copies and list other inputs in `protect`. A successful call returns `.None` or a backup-cleanup warning. Validation and I/O errors are typed failures. Read [the replacement rules](publishing.md#checking-and-publishing) before using host storage.
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/daywalk --name daywalk --caps Fs
-blood pkg lock
-```
-
-```blood
-namespace reader
-
-test "replace a directory in memory" {
-    provide { std.sys.MemFs } {
-        let dest = daywalk.Destination { output: "out" }
-        assert daywalk.publish([daywalk.text("note.txt", "ok")], dest)?.is_none()
-        assert daywalk.read_text("out/note.txt")? == "ok"
-    }
-}
-```
-
-## Ichor
-
-`plan` accepts a configuration, owned sources, an optional vector of public asset names and an optional draft flag. It returns sorted files and a summary or raises `marrow.Invalid`. `review` exposes structured diagnostics and only returns a plan when validation succeeds. Build configurations directly or load an S-expression with `parse_config`. Use `source` for the default diagnostic path or supply a custom `ichor.Source`.
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/ichor --name ichor
-blood pkg lock
-```
-
-```blood
-namespace reader
-
-test "compile a whole site in memory" {
-    let cfg = ichor.Config { title: "Night", base: "https://example.org" }
-    let post = ichor.source("first", "---\ntitle: Notes\ndate: 2026-02-01\n---\nHi.")
-    let site = ichor.plan(cfg, [move post])?
-    assert site.summary.articles == 1
-}
-```
-
-## Combine Ichor and Daywalk
-
-The plan contains generated files and references to assets. The CLI supplies the filesystem only at input and publication time. This lets the same publishing code run with a real or in-memory filesystem.
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/ichor --name ichor
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/daywalk --name daywalk --caps Fs
-blood pkg lock
-```
-
-```blood
-namespace reader
-
-test "plan and publish without a temporary directory" {
-    provide { std.sys.MemFs } {
-        let cfg = ichor.parse_config("((title Notes)(base_url https://example.org))")?
-        let site = ichor.plan(cfg, [])?
-        let dest = daywalk.Destination { output: "www" }
-        assert daywalk.publish(site.files, dest)?.is_none()
-        assert daywalk.read_text("www/index.html")?.contains("Notes")
-    }
-}
-```
-
-## Check Markdown without the site generator
-
-Pass the first body line from Epitaph to Gloss and hand the collected IDs and links to Mirror. The example reports the link at line six of the input, including the metadata. For multiple documents register all pages first, then inspect each document’s links.
-
-```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/epitaph --name epitaph
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/gloss --name gloss
-blood pkg add github:bitznbrewz/ichor@v0.1.1 --path pkg/mirror --name mirror
-blood pkg lock
-```
+Pass `post.line` to the renderer when you strip frontmatter. For multiple documents, register all pages before inspecting links.
 
 ```blood
 namespace reader
 
 test "report a broken fragment at its original line" {
     let source = "---\ntitle: Notes\n---\n## Moonrise\n\n[Gone](#no-such-heading)"
-    let post = epitaph.parse(source)?
-    let doc = gloss.render(post.body, gloss.Options { first_line: post.line })
-    let index = mirror.Index.new("https://example.org")?
+    let post = ichor.frontmatter.parse(source)?
+    let doc = ichor.markdown.render(post.body, ichor.markdown.Options { first_line: post.line })
+    let index = ichor.links.Index.new("https://example.org")?
     index.page("notes/index.html", doc.ids.items_view().to_vec())?
     let issues = doc.issues
     index.inspect("notes.md", "notes/index.html", doc.links, mut issues)
@@ -200,3 +128,38 @@ test "report a broken fragment at its original line" {
     assert issues[0].message.contains("no-such-heading")
 }
 ```
+
+## Read YAML in custom blocks
+
+Standalone mappings use the same typed accessors as post metadata. `each_mapping` visits each entry of a YAML sequence with its zero-based index.
+
+```blood
+namespace reader
+
+test "read structured data" {
+    let config = ichor.frontmatter.parse_mapping("title: !!str true")?
+    assert config.text("title")? == "true"
+    let names: Vec<str> = []
+    ichor.frontmatter.each_mapping("- name: Ink\n- name: Paper") { row, index =>
+        assert index == names.len()
+        names.push(row.text("name", true)?)
+    }?
+    assert names == ["Ink", "Paper"]
+}
+```
+
+## Upgrading from v0.1.0
+
+**This version changes the package API.** Existing site projects can use the same CLI commands, settings, content and output directories. Blood clients should remove their old Ichor package declarations, add the root dependency above, update call sites and regenerate the lockfile. No `--path`, `--name` or `--caps` flags are required. Keep any capabilities your own application uses.
+
+| Previous package | v0.1.2 |
+| --- | --- |
+| `ichor` from `pkg/ichor` | `ichor` from the repository root |
+| `marrow` | Shared types and helpers such as `ichor.Invalid`, `ichor.Diagnostic`, `ichor.Output` and `ichor.suggest_slug` |
+| `gloss` | `ichor.markdown.render`, `to_html`, `Options` and `Document` |
+| `epitaph` | `ichor.frontmatter.parse`, `quote` and typed document accessors. `.List` carries no parser handle. |
+| `mirror` | `ichor.links.Index` and `ichor.links.parse_url` |
+| `fangs` | Use `ichor.parse_config` for site settings. The S-expression parser is private. |
+| `daywalk` | Use `ichor build` for filesystem publishing or consume `ichor.Plan.files` in your own application. |
+
+Keep the [v0.1.0 packages](https://github.com/bitznbrewz/ichor/blob/v0.1.0/docs/libraries.md) pinned if you need standalone S-expression parsing, direct access to the former publishing API or the low-level rendering helpers.

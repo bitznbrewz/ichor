@@ -1,0 +1,192 @@
+namespace ichor.markdown
+
+// md events borrow the parser's scratch buffers. Consume each event in the
+// callback and only retain owned strings in the output and link index.
+priv fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "�" }
+
+priv fn inline_tag(tag: md.Tag) -> str {
+    match tag {
+        .Em => "em"
+        .Strong => "strong"
+        .Del => "del"
+    }
+}
+
+priv fn title_attr(title: Option<[u8]>) -> str {
+    if title is .Some(bytes) && !bytes.is_empty() {
+        return " title=\"${ichor.escape_markdown(utf8(bytes))}\""
+    }
+    ""
+}
+
+priv fn plain_event(mut plain: str, event: md.Inline) {
+    match event {
+        .Text(text) | .Code(text) => plain.push(utf8(text))
+        .Autolink { text, .. } => plain.push("<${utf8(text)}>")
+        .Break(kind) => plain.push(if kind is .Hard { "\n" } else { " " })
+        _ => {}
+    }
+}
+
+priv struct InlineOutput {
+    line: u64
+    html: str = ""
+    image_depth: u64 = 0
+    alt: str = ""
+    title: str = ""
+    source: str = ""
+    at: u64 = 0
+    note: Option<u64> = .None
+    before: str = ""
+}
+
+// md decodes entities and folds newlines in code, destinations and labels.
+// Advance through the original punctuation once, in event order. Return
+// true for a full reference [text][key], false for [key] and [key][].
+priv fn advance_source(mut out: InlineOutput, event: md.Inline) -> bool {
+    let s = out.source
+    if out.at >= s.len() { return false }
+    let src: [u8] = s
+    match event {
+        .Break(_) => {
+            out.at = (s.find_from("\n", out.at) ?? s.len()) + 1
+            out.line += 1
+        }
+        .Text(bytes) => {
+            // Literal delimiters have already been consumed by md. A
+            // decoded entity such as &#93; has no matching source bracket.
+            for b in bytes {
+                if !(b is '[' | ']' | '`' | '\n') { continue }
+                let at = if b is '[' | ']' {
+                    std.bytes.find_byte2(src, out.at, src.len(), '[', ']')
+                } else { std.bytes.find_byte(src, out.at, src.len(), b) }
+                if at == src.len() || src[at] != b { continue }
+                out.at = at + 1
+                if b == '\n' { out.line += 1 }
+            }
+        }
+        .Html(bytes) | .Autolink { text: bytes, .. } => {
+            if (try s.find_from(utf8(bytes), out.at)) is .Ok(at) {
+                out.at = at + bytes.len()
+                out.line += std.bytes.count_byte(bytes, '\n')
+            }
+        }
+        .Link { .. } | .Image { .. } => {
+            if (try s.find_from("[", out.at)) is .Ok(at) { out.at = at + 1 }
+        }
+        .Code(_) | .EndLink | .EndImage => {
+            let marker = if event is .Code(_) { "`" } else { "]" }
+            let start = s.find_from(marker, out.at) ?? s.len()
+            if start == s.len() { return false }
+            let end = inline_literal_end(s, start)
+            let full = false
+            if marker == "]" && end == start + 1 && end < s.len() && s.byte(end) == '[' {
+                let close = s.find_from("]", end + 1) ?? s.len()
+                if close < s.len() && !s[end + 1..close].contains("[") {
+                    full = close > end + 1
+                    end = close + 1
+                }
+            }
+            out.line += std.bytes.count_byte(src[start..end], '\n')
+            out.at = end
+            return full
+        }
+        _ => {}
+    }
+    false
+}
+
+priv fn render_event(mut r: Render, mut out: InlineOutput, event: md.Inline) {
+    let line = out.line
+    let full = advance_source(mut out, event)
+    if out.image_depth > 0 {
+        match event {
+            .Image { .. } => { out.image_depth += 1 }
+            .EndImage => {
+                out.image_depth -= 1
+                if out.image_depth == 0 {
+                    out.html.push("${ichor.escape_markdown(out.alt)}\"${out.title} >")
+                    out.alt.clear()
+                }
+            }
+            _ => plain_event(mut out.alt, event)
+        }
+        return
+    }
+    match event {
+        .Text(s) => out.html.push(ichor.escape_markdown(utf8(s)))
+        .Html(_) => out.html.push("<!-- CommonMark raw HTML omitted -->")
+        .Code(s) => out.html.push("<code>${ichor.escape_markdown(utf8(s))}</code>")
+        .Open(tag) => out.html.push("<${inline_tag(tag)}>")
+        .Close(tag) => out.html.push("</${inline_tag(tag)}>")
+        .Break(kind) => out.html.push(if kind is .Hard { "<br>\n" } else { "\n" })
+        .Autolink { kind, text, .. } => {
+            let label = utf8(text)
+            let target = match kind {
+                .Email => "mailto:$label"
+                .Www => "http://$label"
+                .Uri | .Address => label.clone()
+            }
+            out.html.push("<a href=\"${ichor.markdown_href(target)}\">${ichor.escape_markdown(label)}</a>")
+            if !(kind is .Email) { r.links.push(ichor.Link { target, line, image: false }) }
+        }
+        .Link { dest, title, .. } | .Image { dest, title, .. } => {
+            let target = utf8(dest)
+            if note_index(r, target) is .Some(index) {
+                // In "Great![^n]" the exclamation mark belongs to the
+                // sentence. A footnote is never an image destination.
+                if event is .Image { .. } { out.html.push("!") }
+                out.note = .Some(index)
+                out.before = std.mem.take(mut out.html)
+            } else if event is .Image { .. } {
+                out.html.push("<img src=\"${ichor.markdown_href(target)}\" alt=\"")
+                out.title = title_attr(title)
+                out.image_depth = 1
+                r.links.push(ichor.Link { target, line, image: true })
+            } else {
+                out.html.push("<a href=\"${ichor.markdown_href(target)}\"${title_attr(title)}>")
+                r.links.push(ichor.Link { target, line, image: false })
+            }
+        }
+        .EndLink | .EndImage => {
+            if out.note is .Some(index) {
+                let link = note_link(mut r, index, full, out.html)
+                out.html = std.mem.take(mut out.before)
+                out.html.push(link)
+                out.note = .None
+            } else { out.html.push("</a>") }
+        }
+    }
+}
+
+priv fn inline_html(mut r: Render, mut sc: md.Inlines, text: [u8], line: u64, cell: bool = false) -> str {
+    if std.bytes.count_byte(text, '$') >= 2 || std.bytes.count_byte(text, '~') >= 3 {
+        let expanded = protect_literals(mut sc, utf8(text))
+        return parsed_inline(mut r, mut sc, expanded, line, cell)
+    }
+    parsed_inline(mut r, mut sc, text, line, cell)
+}
+
+priv fn parsed_inline(mut r: Render, mut sc: md.Inlines, text: [u8], line: u64, cell: bool) -> str {
+    let out = InlineOutput { line }
+    if std.bytes.count_byte(text, '\n') > 0 || (!r.notes.is_empty() && std.bytes.count_byte(text, '^') > 0) {
+        out.source = utf8(text)
+    }
+    if cell {
+        sc.parse_cell(text) { event => render_event(mut r, mut out, event) }
+    } else {
+        sc.parse(text) { event => render_event(mut r, mut out, event) }
+    }
+    out.html
+}
+
+priv fn heading(mut r: Render, mut sc: md.Inlines, text: [u8], line: u64, level: u64) -> str {
+    let plain = ""
+    sc.parse(text) { event => plain_event(mut plain, event) }
+    let id = allocate(mut r.anchors, heading_base(plain))
+    r.anchors.headings.insert(id.clone())
+    let escaped = ichor.escape_attr(id)
+    let html = inline_html(mut r, mut sc, text, line)
+    let label = if plain.trim().is_empty() { "Link to this section" } else { "Link to ${ichor.escape_attr(plain)}" }
+    "<h$level id=\"$escaped\">$html<a class=\"anchor\" aria-label=\"$label\" href=\"#$escaped\">#</a></h$level>\n"
+}

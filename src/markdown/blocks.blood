@@ -1,0 +1,144 @@
+namespace ichor.markdown
+
+priv fn block_text(doc: ichor.frontmatter.Document, key: str, required: bool, mut errors: Vec<str>) -> str {
+    doc.text(key, required) catch {
+        ichor.Invalid { message } => {
+            errors.push(message.clone())
+            ""
+        }
+    }
+}
+
+// The reference prints integers without a decimal point, otherwise %g
+// (six significant digits, with trailing zeroes removed).
+priv fn measurement(n: f64) -> str {
+    if n == 0.0 { return "0" }
+    if std.f64.trunc(n) == n { return std.text.fmt_f64_fixed(n, 0) }
+    let sci = std.text.fmt_f64_sci(n, 5)
+    let e = sci.find("e") ?? sci.len()
+    if e == sci.len() { return sci }
+    let exponent = std.num.parse_i64(sci[e + 1..sci.len()]) ?? 0
+    let scientific = exponent < -4 || exponent >= 6
+    let text = if scientific { sci[0..e].clone() }
+        else { std.text.fmt_f64_fixed_ties_even(n, (5 - exponent).to_u64()) }
+    if !text.contains(".") { return text }
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '.' { end -= 1 }
+    let out = text[0..end].clone()
+    if scientific { out.push(sci[e..sci.len()]) }
+    out
+}
+
+priv fn measure_field(doc: ichor.frontmatter.Document, key: str, unit: str, mut errors: Vec<str>) -> str {
+    let value = doc.field(key)
+    if value is .Missing | .Null {
+        if key != "filament_g" { errors.push("missing required field (key $key)") }
+        return ""
+    }
+    let .Number(n) = value else {
+        errors.push("expected numeric value (key $key)")
+        return ""
+    }
+    if key == "infill_percent" {
+        if !std.f64.is_finite(n) || n < 0.0 || n > 100.0 {
+            errors.push("expected finite percentage in range 0..100 (key $key)")
+            return ""
+        }
+    } else if !std.f64.is_finite(n) || n <= 0.0 {
+        errors.push("expected finite positive number (key $key)")
+        return ""
+    }
+    "${measurement(n)}$unit"
+}
+
+priv fn spec_item(mut out: str, key: str, value: str) {
+    if !value.is_empty() {
+        out.push("<div class=\"spec-item\"><dt>$key</dt><dd>${ichor.escape_attr(value)}</dd></div>")
+    }
+}
+
+priv fn print_spec(raw: str) -> str fails { ichor.Invalid } {
+    let doc = ichor.frontmatter.parse_mapping(raw)?
+    let errors: Vec<str> = []
+    let printer = block_text(doc, "printer", true, mut errors)
+    let material = block_text(doc, "material", true, mut errors)
+    let nozzle = measure_field(doc, "nozzle_mm", " mm", mut errors)
+    let height = measure_field(doc, "layer_height_mm", " mm", mut errors)
+    let infill = measure_field(doc, "infill_percent", "%", mut errors)
+    let time = block_text(doc, "print_time", false, mut errors)
+    let weight = measure_field(doc, "filament_g", " g", mut errors)
+    let notes = block_text(doc, "notes", false, mut errors)
+    if !errors.is_empty() { fail ichor.Invalid { message: std.text.join(errors, "; ") } }
+    let out = r#"<aside class="print-spec-card" aria-label="3D Print Specification"><div class="spec-card-header">3D Print Spec</div><dl class="spec-grid">"#
+    spec_item(mut out, "Printer", printer)
+    spec_item(mut out, "Material", material)
+    spec_item(mut out, "Nozzle", nozzle)
+    spec_item(mut out, "Layer height", height)
+    spec_item(mut out, "Infill", infill)
+    spec_item(mut out, "Print time", time)
+    spec_item(mut out, "Filament", weight)
+    out.push("</dl>")
+    if !notes.is_empty() { out.push("<p class=\"spec-notes\">${ichor.escape_attr(notes)}</p>") }
+    out.push("</aside>\n")
+    out
+}
+
+priv struct Vlan {
+    id: u64
+    name: str
+    subnet: str
+    gateway: str
+    purpose: str
+}
+
+priv fn vlan_row(doc: ichor.frontmatter.Document, index: u64) -> Vlan fails { ichor.Invalid } {
+    let errors: Vec<str> = []
+    let id: u64 = 0
+    if doc.field("id") is .Number(n) {
+        if n >= 1.0 && n <= 4094.0 && n == std.f64.trunc(n) { id = n.to_u64() }
+    }
+    if id == 0 { errors.push("VLAN id must be an integer in range 1..4094") }
+    let name = block_text(doc, "name", true, mut errors)
+    let subnet = block_text(doc, "subnet", true, mut errors)
+    let gateway = block_text(doc, "gateway", false, mut errors)
+    let purpose = block_text(doc, "purpose", false, mut errors)
+    if !errors.is_empty() {
+        fail ichor.Invalid { message: "VLAN row $index: ${std.text.join(errors, "; ")}" }
+    }
+    Vlan { id, name, subnet, gateway, purpose }
+}
+
+priv fn vlan_table(raw: str) -> str fails { ichor.Invalid } {
+    let rows: Vec<Vlan> = []
+    let errors: Vec<str> = []
+    let gateway = false
+    let purpose = false
+    ichor.frontmatter.each_mapping(raw) { doc, index =>
+        match (try vlan_row(doc, index)) {
+            .Ok(v) => {
+                gateway = gateway || !v.gateway.is_empty()
+                purpose = purpose || !v.purpose.is_empty()
+                rows.push(v.clone())
+            }
+            .Err(ichor.Invalid { message }) => errors.push(message.clone())
+        }
+    }?
+    if !errors.is_empty() { fail ichor.Invalid { message: std.text.join(errors, "; ") } }
+    if rows.is_empty() { fail ichor.Invalid { message: "vlan-table block must contain at least one VLAN entry" } }
+    let out = r#"<div class="vlan-card"><div class="spec-card-header">Network VLANs</div><table><thead><tr><th>VLAN</th><th>Name</th><th>Subnet</th>"#
+    if gateway { out.push("<th>Gateway</th>") }
+    if purpose { out.push("<th>Purpose</th>") }
+    out.push("</tr></thead><tbody>")
+    for v in rows {
+        out.push("<tr><td><code>${v.id}</code></td><td>${ichor.escape_attr(v.name)}</td><td><code>${ichor.escape_attr(v.subnet)}</code></td>")
+        if gateway {
+            let gw = if v.gateway.is_empty() { "—" } else { ichor.escape_attr(v.gateway) }
+            out.push("<td><code>$gw</code></td>")
+        }
+        if purpose { out.push("<td>${ichor.escape_attr(v.purpose)}</td>") }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table></div>\n")
+    out
+}
