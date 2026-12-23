@@ -1,0 +1,63 @@
+/// S-expression trees and strict string records.
+namespace fangs
+
+pub struct Error { pub message: str }
+
+pub enum Expr {
+    Atom(str)
+    List(Vec<Expr>)
+}
+
+/// Read zero or more expressions. Line, nested block and #; comments are ignored.
+pub fn parse_many(input: str) -> Vec<Expr> fails { Error } {
+    let tokens = tokenize(input.replace("\r\n", "\n"))?
+    let parents: Vec<Vec<Expr>> = []
+    let values: Vec<Expr> = []
+    for token in tokens {
+        match token {
+            .Open => parents.push(std.mem.take(mut values))
+            .Close => {
+                let parent = parents.pop() catch {
+                    NotFound { .. } => fail Error { message: "unexpected closing parenthesis" }
+                }
+                parent.push(.List(move values))
+                values = parent
+            }
+            .Atom(value) => values.push(.Atom(value.clone()))
+            .Discard => {}
+        }
+    }
+    if !parents.is_empty() { fail Error { message: "unclosed list" } }
+    values
+}
+
+/// Require one top-level expression.
+pub fn parse(input: str) -> Expr fails { Error } {
+    let roots = parse_many(input)?
+    if roots.len() != 1 { fail Error { message: "expected exactly one expression" } }
+    roots.pop() catch { NotFound { .. } => fail Error { message: "empty input" } }
+}
+
+/// Decode ((key value) ...) without trimming values, coercing types or
+/// silently replacing duplicate keys.
+pub fn record(input: str) -> Map<str, str> fails { Error } {
+    let root = parse(input)?
+    let .List(entries) = root else { fail Error { message: "expected a list of pairs" } }
+    let fields: Map<str, str> = Map.new()
+    for entry in entries {
+        let .List(pair) = entry else { fail Error { message: "expected a (key value) pair" } }
+        if pair.len() != 2 { fail Error { message: "expected two values per pair" } }
+        let .Atom(key) = pair[0] else { fail Error { message: "expected an atom for the key" } }
+        let .Atom(value) = pair[1] else { fail Error { message: "expected an atom for $key" } }
+        if fields.contains(key) { fail Error { message: "duplicate key $key" } }
+        fields.insert(key.clone(), value.clone())
+    }
+    fields
+}
+
+/// Quote a string as one atom. Parentheses and semicolons are literal in it.
+pub fn quote(s: str) -> str {
+    let escaped = s.replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+    "\"$escaped\""
+}

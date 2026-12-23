@@ -1,0 +1,11 @@
+namespace marrow
+
+test "asset names and destinations use distinct percent-encoding rules" {
+    assert static_href("a%20b.png") == "/a%2520b.png"
+    assert static_href("img/é & b.png") == "/img/%C3%A9%20&%20b.png"
+    assert markdown_href("/é?a=%20&b=2#ok") == "/%C3%A9?a=%20&amp;b=2#ok"
+    assert markdown_href("FiLe:///") == ""
+    assert markdown_href("data:image/png;base64,abc") == "data:image/png;base64,abc"
+    assert !safe_data("data:image/PNG;base64,abc")
+    assert !safe_data("data:image/png;base64")
+}

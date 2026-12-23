@@ -1,0 +1,11 @@
+.blood/
+*.exe
+*.o
+*.obj
+*.pdb
+*.lib
+*.dll
+.DS_Store
+/bin/
+/dist/
+__pycache__/

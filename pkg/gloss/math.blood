@@ -1,0 +1,113 @@
+namespace gloss
+
+priv fn run_end(s: str, start: u64) -> u64 {
+    let i = start + 1
+    while i < s.len() && s.byte(i) == s.byte(start) { i += 1 }
+    i
+}
+
+// Find the next matching dollar run. Single dollars must touch the
+// expression. Double dollars can enclose whitespace and line breaks.
+priv fn math_end(s: str, from: u64, width: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == '\\' { i += 2; continue }
+        if s.byte(i) != '$' { i += 1; continue }
+        let end = run_end(s, i)
+        if end - i == width {
+            let prev = s.floor_char_boundary(i - 1)
+            if width == 2 || !std.text.is_whitespace(std.text.decode_char(s, prev).c) {
+                return .Some(i)
+            }
+        }
+        i = end
+    }
+    .None
+}
+
+priv fn inline_literal_end(s: str, start: u64) -> u64 {
+    let b = s.byte(start)
+    if b == '`' {
+        let end = run_end(s, start)
+        let pos = end
+        while pos < s.len() {
+            let tick = s.find_from("`", pos) ?? s.len()
+            if tick == s.len() { break }
+            pos = run_end(s, tick)
+            if pos - tick == end - start { return pos }
+        }
+        return end
+    }
+    if b == '<' {
+        if (try s.find_from(">", start + 1)) is .Ok(close) { return close + 1 }
+    }
+    if b == ']' && start + 1 < s.len() && s.byte(start + 1) == '(' {
+        let depth: u64 = 1
+        let pos = start + 2
+        while pos < s.len() {
+            let c = s.byte(pos)
+            pos += 1
+            if c == '\\' { pos += 1 }
+            if c == '(' { depth += 1 }
+            if c == ')' { depth -= 1 }
+            if depth == 0 { return pos }
+        }
+    }
+    start + 1
+}
+
+// Preserve TeX as literal text inside the surrounding Markdown. Escape
+// punctuation before md parses it, so commands, asterisks, HTML and links
+// aren't interpreted, even inside an emphasis span or a link label.
+priv fn literal_math(mut out: str, tex: str, display: bool) {
+    out.push(if display { "\\\\[" } else { "\\\\(" })
+    let start: u64 = 0
+    for i in 0..tex.len() {
+        let c = tex.byte(i)
+        if c >= 33 && c <= 126 && !std.text.is_ascii_alnum(c) {
+            out.push(tex[start..i])
+            out.push("\\")
+            start = i
+        }
+    }
+    out.push(tex[start..tex.len()])
+    out.push(if display { "\\\\]" } else { "\\\\)" })
+}
+
+priv fn protect_literals(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    let exhausted = [false, false, false]
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' { i += 2; continue }
+        if b == '`' || b == '<' || b == ']' { i = inline_literal_end(s, i); continue }
+        if b == '~' {
+            let end = run_end(s, i)
+            if end - i > 2 {
+                out.push(s[start..i])
+                out.push(std.text.repeat("\\~", end - i))
+                start = end
+            }
+            i = end
+            continue
+        }
+        if b != '$' { i += 1; continue }
+        let open = i
+        i = run_end(s, i)
+        let width = i - open
+        if width > 2 || exhausted[width] || i == s.len() { continue }
+        if width == 1 && std.text.is_whitespace(std.text.decode_char(s, i).c) { continue }
+        let .Some(close) = math_end(s, i, width) else {
+            exhausted[width] = true
+            continue
+        }
+        out.push(s[start..open])
+        literal_math(mut out, s[i..close], width == 2)
+        i = close + width
+        start = i
+    }
+    out.push(s[start..s.len()])
+    out
+}

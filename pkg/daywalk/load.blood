@@ -1,0 +1,90 @@
+namespace daywalk
+
+priv fn strip_slashes(raw: str) -> str {
+    let end = raw.len()
+    while end > 1 && raw.byte(end - 1) == '/' { end -= 1 }
+    raw[0..end].clone()
+}
+
+priv fn parent_dir(path: str) -> str {
+    let parent = std.path.parent(path) ?? "/"
+    if parent.is_empty() { "." } else { parent }
+}
+
+priv fn system_alias(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(path is "/tmp" | "/var" | "/etc") { return false }
+    std.sys.Fs.read_link(path)? == "private$path"
+}
+
+// Inspect components before resolution. In particular, a trailing /, /. or
+// /.. must never hide a symlink from the final metadata check.
+pub fn no_symlinks(raw: str) needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    if raw.is_empty() { fail marrow.Invalid { message: "path must not be empty" } }
+    if raw.contains("\x00") { fail marrow.Invalid { message: "NUL byte in path" } }
+    let path = if raw.starts_with("/") { "/" } else { "" }
+    for part in raw.split("/") {
+        if part.is_empty() { continue }
+        path = std.path.join(path, part)
+        if part == "." || part == ".." { continue }
+        let stat = std.sys.Fs.stat(path) catch {
+            std.sys.IoError { kind: .NotFound, .. } => return
+            _ => ?
+        }
+        if stat.kind is .Symlink && !system_alias(path)? {
+            fail marrow.Invalid { message: "refusing to traverse symlink component '$path' in '$raw'" }
+        }
+    }
+}
+
+pub fn require_directory(raw: str) -> str needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    no_symlinks(raw)?
+    let dir = strip_slashes(raw)
+    if !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail marrow.Invalid { message: "expected directory '$dir'" } }
+    dir
+}
+
+/// Enumerate a real directory, rejecting names that cannot be represented in UTF-8.
+pub fn list_dir(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    let listing = std.sys.Fs.list_lossless(require_directory(dir)?)?
+    if !listing.invalid.is_empty() { fail marrow.Invalid { message: "invalid UTF-8 file name in '$dir'" } }
+    listing.entries
+}
+
+priv fn regular_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    if !(std.sys.Fs.stat_fd(fd)?.kind is .File) { fail marrow.Invalid { message: "expected regular file '$path'" } }
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut bytes)? > 0 {}
+    bytes
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    no_symlinks(path)?
+    let bytes = regular_file(path)?
+    bytes.to_str() catch {
+        std.Malformed { at } => fail marrow.Invalid { message: "$path: invalid UTF-8 at byte $at" }
+    }
+}
+
+/// Collect relative, non-hidden files in a directory. Reject symbolic links and devices.
+pub fn load_assets(root: str) -> Vec<str> needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    let base = require_directory(root)?
+    let dirs: Vec<str> = [""]
+    let paths: Vec<str> = []
+    while (try dirs.pop()) is .Ok(dir) {
+        for entry in list_dir(std.path.join(base, dir))? {
+            if entry.name.starts_with(".") { continue }
+            marrow.validate_path(entry.name)?
+            let path = std.path.join(dir, entry.name)
+            match entry.kind {
+                .Dir => dirs.push(move path)
+                .File => paths.push(move path)
+                .Symlink => fail marrow.Invalid { message: "refusing to follow symlink in public directory: $path" }
+                .Other => fail marrow.Invalid { message: "unsupported non-regular file in public directory: $path" }
+            }
+        }
+    }
+    paths.sort()
+    paths
+}

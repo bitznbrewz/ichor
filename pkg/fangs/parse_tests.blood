@@ -1,0 +1,25 @@
+namespace fangs
+
+test "trees, escaped atoms, numbers and nested comments" {
+    let entries = parse_many("a #; (x (y)) (b ()) ; line\n#| outer #| inner |# |# \"c\"")?
+    assert entries.len() == 3
+    let fields = record("((title \" A; \\x26 \\034B\\034 \") #;#; (a 1) (b 2) (author #; me us))")?
+    assert fields.get("title")? == " A; & \"B\" "
+    assert fields.get("author")? == "us"
+    assert fields.len() == 2
+    for invalid in ["", "()", ")", "(", "a b", "#;", "(#;)", "#|", "\"open"] {
+        if invalid != "()" { assert (try parse(invalid)).is_err() }
+    }
+    for bad in ["((key a) (key b))", "(x)", "((a ()))", "((x))", "((key a b))", "x"] {
+        assert (try record(bad)).is_err()
+    }
+}
+
+@tag("tape")
+test "quoting preserves individual atoms" (seed: u64, mut t: std.Tape) {
+    let alphabet = ["A", "(", ")", "\\", "\"", "\r", "\n", "\t", ";", "#;", "🌒", " "]
+    let text = ""
+    for _ in 0..t.uint_span(0, 80) { text.push(alphabet[t.pick(alphabet.len())]) }
+    let node = parse(quote(text))?
+    assert node is .Atom(s) && s == text
+}

@@ -1,0 +1,88 @@
+namespace app
+
+priv const VERSION: str = "ichor 0.1.0"
+priv const USAGE: str = r#"Ichor · a static site generator written in Blood
+
+  ichor init [DIR]       Start a journal, optionally with --bare
+  ichor new TITLE        Write a new Markdown draft
+  ichor check            Check posts, assets and links without writing
+  ichor build            Check and publish into dist/
+  ichor render FILE      Render a Markdown fragment to stdout (use - for stdin)
+  ichor help [COMMAND]   Show command options
+  ichor --version        Print the version
+
+Run ichor COMMAND --help for details."#
+
+priv fn usage(command: str) -> str {
+    let input = "\n\n  --root DIR       Project directory (default .)\n  --drafts         Include drafts in the site and its link checks"
+    match command {
+        "init" => "ichor init [DIR] [--bare]\n\nWrite site.sexp, content/, public/ and .gitignore in a new or empty directory.\nUse --bare to skip the two sample posts."
+        "build" => "ichor build [OPTIONS]$input\n  --output DIR     Output directory, relative to the project (default dist)\n  --force          Replace an unmarked, nonempty output directory"
+        "check" => "ichor check [OPTIONS]$input"
+        "new" => "ichor new TITLE [OPTIONS]\n\n  --root DIR       Project directory (default .)\n  --slug SLUG      Override the filename stem\n  --tags A,B       Comma-separated tags\n  --date YYYY-MM-DD  Publication date (default today)"
+        "render" => "ichor render FILE [--frontmatter] [--cards]\n\nRead - from stdin (up to 16 MiB). --frontmatter strips YAML metadata.\n--cards enables print-spec and vlan-table. No site configuration is loaded."
+        "version" => VERSION
+        _ => USAGE
+    }
+}
+
+priv struct Args {
+    command: str
+    flags: Map<str, str> = Map.new()
+    operand: Option<str> = .None
+}
+
+priv fn command_name(s: str) -> str fails { marrow.Invalid } {
+    match s {
+        "check" | "build" | "init" | "help" | "new" | "version" | "render" => s.clone()
+        "--version" | "-V" => "version"
+        "--help" | "-h" => "help"
+        _ => fail marrow.Invalid { message: "unknown command '$s'. Try 'ichor help'." }
+    }
+}
+
+priv fn accepts(command: str, key: str) -> bool {
+    match command {
+        "init" => key == "--bare"
+        "new" => key is "--root" | "--slug" | "--tags" | "--date"
+        "check" => key is "--root" | "--drafts"
+        "build" => key is "--root" | "--drafts" | "--output" | "--force"
+        "render" => key is "--cards" | "--frontmatter"
+        _ => false
+    }
+}
+
+priv fn parse_args(args: Vec<str>) -> Args fails { marrow.Invalid } {
+    if args.is_empty() { return Args { command: "help" } }
+    let command = command_name(args[0])?
+    let parsed = Args { command: command.clone() }
+    let i: u64 = 1
+    let options = true
+    while i < args.len() {
+        let s = args[i]
+        i += 1
+        if options && s == "--" { options = false; continue }
+        if !options || !s.starts_with("-") || s == "-" {
+            if parsed.operand.is_some() || !(command is "new" | "help" | "render" | "init") {
+                fail marrow.Invalid { message: "unexpected argument '$s'" }
+            }
+            parsed.operand = .Some(if command == "help" { command_name(s)? } else { s.clone() })
+            continue
+        }
+        if s is "--help" | "-h" { return Args { command: "help", operand: .Some(command.clone()) } }
+        if !accepts(command, s) { fail marrow.Invalid { message: "unknown option '$s' for $command" } }
+        if parsed.flags.contains(s) { fail marrow.Invalid { message: "repeated option '$s'" } }
+        let value = if s is "--root" | "--slug" | "--date" | "--tags" | "--output" {
+            if i == args.len() || args[i].starts_with("--") || marrow.strip(args[i]).is_empty() {
+                fail marrow.Invalid { message: "missing value for $s" }
+            }
+            i += 1
+            args[i - 1].clone()
+        } else { "" }
+        parsed.flags.insert(s.clone(), move value)
+    }
+    if (command is "new" | "render") && parsed.operand.is_none() {
+        fail marrow.Invalid { message: usage(command) }
+    }
+    parsed
+}

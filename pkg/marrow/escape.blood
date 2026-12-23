@@ -1,0 +1,40 @@
+namespace marrow
+
+pub fn url_scheme(s: str) -> str {
+    if s.is_empty() || !std.text.is_ascii_alpha(s.byte(0)) { return "" }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if b == ':' { return std.text.ascii_lower_str(s[0..i].clone()) }
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '+' && b != '.' { break }
+    }
+    ""
+}
+
+pub fn safe_data(s: str) -> bool {
+    if url_scheme(s) != "data" { return false }
+    let comma = s.find(",") ?? s.len()
+    if comma < 5 || comma == s.len() { return false }
+    let end = s[0..comma].find(";") ?? comma
+    if end < 5 { return false }
+    match s[5..end] {
+        "image/gif" | "image/png" | "image/jpeg" | "image/webp" => true
+        _ => false
+    }
+}
+
+pub fn static_href(path: str) -> str {
+    let out = "/"
+    std.enc.push_percent(mut out, path, .Path)
+    out
+}
+
+// Cmarkit preserves percent escapes in Markdown destinations, whereas static
+// asset names are literal filesystem paths (a literal % becomes %25).
+pub fn markdown_href(s: str) -> str {
+    let scheme = url_scheme(s)
+    if !(scheme is "" | "http" | "https" | "mailto" | "tel") && !safe_data(s) { return "" }
+    let out = ""
+    std.enc.push_percent(mut out, s, .Path)
+    out.replace("%3F", "?").replace("%23", "#").replace("%25", "%")
+        .replace("&", "&amp;").replace("'", "&apos;")
+}

@@ -1,0 +1,84 @@
+namespace gloss
+
+priv fn table_cell(mut r: Render, mut sc: md.Inlines, text: [u8], line: u64, tag: str, align: md.Align) -> str {
+    let attrs = match align {
+        .None => ""
+        .Left => " class=\"left\""
+        .Center => " class=\"center\""
+        .Right => " class=\"right\""
+    }
+    let s = inline_html(mut r, mut sc, text, line, true)
+    "<$tag$attrs>$s</$tag>\n"
+}
+
+priv struct Row {
+    start: u64
+    cells: Vec<md.Span>
+    separator: Vec<md.Align>
+}
+
+priv fn separator(row: [u8], cells: Vec<md.Span>) -> Vec<md.Align> {
+    let result: Vec<md.Align> = []
+    for span in cells {
+        let text = span.slice(row)
+        if text.is_empty() { return [] }
+        let left = text[0] == ':'
+        let right = text[text.len() - 1] == ':'
+        for i in 0..text.len() {
+            if text[i] != '-' && !(left && i == 0) && !(right && i + 1 == text.len()) { return [] }
+        }
+        result.push(if left && right { .Center } else if left { .Left } else if right { .Right } else { .None })
+    }
+    result
+}
+
+// Cmarkit requires both outer pipes, accepts headerless tables and pads
+// every row to the widest one. md recognizes a different subset as .Table,
+// so check the normalized source of both paragraph and table events.
+priv fn paragraph(mut r: Render, mut sc: md.Inlines, text: [u8], first: u64, tight: bool, followed: bool) -> str {
+    let rows: Vec<Row> = []
+    let start: u64 = 0
+    let width: u64 = 0
+    while start < text.len() && text[start] == '|' {
+        let end = std.bytes.find_byte(text, start, text.len(), '\n')
+        let last = end
+        while last > start && (text[last - 1] == ' ' || text[last - 1] == '\t') { last -= 1 }
+        if last < start + 2 || text[last - 1] != '|' || text[last - 2] == '\\' { break }
+        let line = text[start..last]
+        let cells: Vec<md.Span> = []
+        md.split_table_row(line, mut cells)
+        width = std.num.max(width, cells.len())
+        let align = separator(line, cells)
+        rows.push(Row { start, cells, separator: align })
+        start = end + 1
+    }
+    let out = ""
+    if !rows.is_empty() {
+        out.push("<div role=\"region\"><table>\n")
+        let align: Vec<md.Align> = []
+        for i in 0..rows.len() {
+            let row = rows[i]
+            if !row.separator.is_empty() { continue }
+            let header = i + 1 < rows.len() && !rows[i + 1].separator.is_empty()
+            if header { align = rows[i + 1].separator.clone() }
+            let tag = if header { "th" } else { "td" }
+            out.push("<tr>\n")
+            for j in 0..width {
+                let cell = if j < row.cells.len() { row.cells[j].slice(text[row.start..text.len()]) } else { text[0..0] }
+                let alignment = if j < align.len() { align[j] } else { md.Align.None }
+                out.push(table_cell(mut r, mut sc, cell, first + i, tag, alignment))
+            }
+            out.push("</tr>\n")
+        }
+        out.push("</table></div>")
+    }
+    if start < text.len() {
+        let end = text.len()
+        if text[end - 1] == '\n' { end -= 1 }
+        if !tight { out.push("<p>") }
+        out.push(inline_html(mut r, mut sc, text[start..end], first + rows.len()))
+        if !tight { out.push("</p>\n") }
+        else if followed { out.push("\n") }
+    }
+    out
+}

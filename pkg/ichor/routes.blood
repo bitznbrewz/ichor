@@ -1,0 +1,13 @@
+namespace ichor
+
+priv fn shell_ids() -> Vec<str> { ["top", "main"] }
+priv fn article_path(slug: str) -> str { "posts/$slug/index.html" }
+priv fn tag_path(tag: str) -> str { "tags/$tag/index.html" }
+
+priv fn post_href(post: Post) -> str {
+    if post.external_url.is_empty() { "/posts/${post.slug}/" } else { post.external_url.clone() }
+}
+
+priv fn absolute(c: Config, post: Post) -> str {
+    if post.external_url.is_empty() { "${c.base}${post_href(post)}" } else { post.external_url.clone() }
+}

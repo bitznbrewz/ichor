@@ -1,0 +1,106 @@
+namespace daywalk
+
+/// Create a regular file exclusively. Existing files are never truncated.
+pub fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    no_symlinks(path)?
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn sibling(dest: str, staging: bool) -> str needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    let parent = parent_dir(dest)
+    let name = std.path.file_name(dest) ?? "site"
+    let kind = if staging { "staging" } else { "backup" }
+    let (pid, nonce) = std.sys.Fs.temp_seed(name)
+    for attempt in 0..65 {
+        let path = std.path.join(parent, ".daywalk-$kind-$name.$pid.$nonce.$attempt")
+        if staging {
+            std.sys.Fs.create_dir_mode(path, 493) catch {
+                std.sys.IoError { kind: .Exists, .. } => continue
+                _ => ?
+            }
+            return path
+        }
+        if !std.sys.Fs.exists(path)? { return path }
+    }
+    fail marrow.Invalid { message: "failed to allocate unique sibling $kind path" }
+}
+
+priv fn stage(files: Vec<marrow.Output>, assets: str, dir: str) needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    for file in files {
+        let dest = std.path.join(dir, file.path)
+        std.sys.Fs.make_dir_all(parent_dir(dest))?
+        match file.data {
+            .Generated(text) => write_new(dest, text)?
+            .Binary(bytes) => write_new(dest, bytes)?
+            .Asset => {
+                let source = std.path.join(assets, file.path)
+                no_symlinks(source)?
+                let data = regular_file(source)?
+                write_new(dest, data.view_of())?
+            }
+        }
+    }
+    write_new(std.path.join(dir, MARKER), STAMP)?
+}
+
+priv fn cleanup_staging(path: str) needs { std.sys.Fs } {
+    // Preserve the primary failure when an incomplete stage is inaccessible.
+    std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn swap(staging: str, dest: str, backup: str) needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    std.sys.Fs.rename(dest, backup)?
+    std.sys.Fs.rename(staging, dest) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.rename(backup, dest) catch {
+                std.sys.IoError { kind: rollback, .. } =>
+                    fail marrow.Invalid { message: "CRITICAL: failed to publish and restore previous site. Backup at $backup: ${rollback.message()}" }
+            }
+            fail marrow.Invalid { message: "failed to swap staged output into place (previous site restored): ${kind.message()}" }
+        }
+    }
+}
+
+/// Validate and write a complete tree in a sibling directory before swapping
+/// it into place. A returned warning means the new site is live but a backup
+/// could not be removed. The two renames are separate filesystem operations.
+pub fn publish(files: Vec<marrow.Output>, paths: Destination) -> Option<str> needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    marrow.validate_outputs(files)?
+    for file in files {
+        let lower = std.text.ascii_lower_str(file.path)
+        if lower == MARKER || lower.starts_with("$MARKER/") {
+            fail marrow.Invalid { message: "reserved output path: ${file.path}" }
+        }
+        if file.data is .Asset && paths.assets.is_empty() {
+            fail marrow.Invalid { message: "asset root required for ${file.path}" }
+        }
+    }
+    let dest = destination(paths)?
+    let lock = std.path.join(parent_dir(dest), LOCK_NAME)
+    std.sys.Fs.create_dir_mode(lock, 448) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail marrow.Invalid { message: "another daywalk publish is already running in this directory (or stale lock exists): $lock" }
+        _ => ?
+    }
+    defer std.sys.Fs.remove(lock)?
+    let replace = owned_destination(dest, paths.force)?
+    let staging = sibling(dest, true)?
+    errdefer cleanup_staging(staging)
+    stage(files, paths.assets, staging)?
+    if !replace {
+        std.sys.Fs.rename(staging, dest)?
+        return .None
+    }
+    let backup = sibling(dest, false)?
+    swap(staging, dest, backup)?
+    std.sys.Fs.remove_tree(backup) catch {
+        std.sys.IoError { kind, .. } => return .Some("published site successfully, but failed to clean up backup directory $backup: ${kind.message()}")
+    }
+    .None
+}
+
+/// Create a text output for publish() without a separate import.
+pub fn text(move path: str, move body: str) -> marrow.Output {
+    marrow.generated(move path, move body)
+}

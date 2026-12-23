@@ -1,0 +1,95 @@
+namespace app
+
+priv const SETTINGS: str = r##"((title "Night Letters")
+ (description "Field notes on books, code and the hours after dark.")
+ (base_url "https://example.org")
+ (lang en)
+ (accent "#a02f38"))
+"##
+
+priv const FIRST: str = r##"---
+title: The keeper of the last light
+date: 2026-10-31
+description: Why I keep a paper notebook next to the keyboard.
+tags: [letters, writing]
+---
+
+At half past eleven the windows across the street go dark, one at a time.
+I turn off my monitor and the little pool of light on my desk gets bigger.
+
+## A small ritual
+
+At the top of a blank page I write the date. Under it I put a question
+I want to wake up with. The rest of the page is for anything I can't
+quite make fit on a screen.[^paper]
+
+> What is the smallest thing I could finish before the kettle boils?
+
+The next morning, the answer is usually sitting in the margin.
+Once it was [a program on a postcard](/posts/tiny-programs/#after-midnight).
+
+[^paper]: A pocket notebook works best. The smaller the page, the easier it is to fill.
+"##
+
+priv const SECOND: str = r##"---
+title: A little code for the long night
+date: 2026-10-24
+description: One function, a passing test and a very small tradition.
+tags: [code, letters]
+---
+
+A friend sends me a tiny program every October. This year it came
+on the back of a postcard, written in red ink.
+
+## After midnight
+
+```blood
+fn greet(name: str) -> str {
+    "Evening, $name!"
+}
+
+test "the door opens" {
+    let line = greet("Ada")
+    assert line == "Evening, Ada!"
+}
+```
+
+```callout tip
+Send a program small enough to read twice. Leave a little room for a reply.
+```
+
+[More letters](/tags/letters/) · [All posts](/#posts)
+"##
+
+priv const CUSTOM: str = r##"/* Your overrides load after the built-in theme. Edit this file freely.
+   For example, remove the illustration or change the page background.
+
+   .landscape { display: none; }
+   :root { --paper: #fff; }
+*/
+"##
+
+priv fn init(root: str, bare: bool) -> str needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    daywalk.no_symlinks(root)?
+    if std.sys.Fs.exists(root)? {
+        for entry in daywalk.list_dir(root)? {
+            if entry.name != ".git" {
+                fail marrow.Invalid { message: "choose an empty directory for init: $root" }
+            }
+        }
+    } else { std.sys.Fs.make_dir_all(root)? }
+    let content = std.path.join(root, "content")
+    let assets = std.path.join(root, "public")
+    std.sys.Fs.create_dir_mode(content, 493)?
+    std.sys.Fs.create_dir_mode(assets, 493)?
+    daywalk.write_new(std.path.join(root, "site.sexp"), SETTINGS)?
+    daywalk.write_new(std.path.join(root, ".gitignore"), "/dist/\n/.daywalk-*\n")?
+    daywalk.write_new(std.path.join(assets, "site.css"), CUSTOM)?
+    if bare {
+        daywalk.write_new(std.path.join(content, ".gitkeep"), "")?
+    } else {
+        daywalk.write_new(std.path.join(content, "last-light.md"), FIRST)?
+        daywalk.write_new(std.path.join(content, "tiny-programs.md"), SECOND)?
+    }
+    "Created $root. Set title and base_url in site.sexp, then run 'ichor build' in that directory."
+}

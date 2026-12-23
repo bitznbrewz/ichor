@@ -1,0 +1,12 @@
+Package {
+    name: "ichor"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "marrow" }
+        Dep { name: "fangs" }
+        Dep { name: "epitaph" }
+        Dep { name: "gloss" }
+        Dep { name: "mirror" }
+    ]
+}

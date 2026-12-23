@@ -1,0 +1,205 @@
+namespace gloss
+
+// Build-time token classes for nested ML comments, packed
+// printer instructions, and line-oriented diff and YAML keys.
+@derive(Copy, Eq)
+priv enum Syntax { Blood, Ml, Shell, Python, Js, Yaml, Json, Gcode, Diff, Plain }
+
+priv fn syntax(lang: str) -> Syntax {
+    match lang {
+        "blood" => .Blood
+        "ocaml" | "ml" | "mli" => .Ml
+        "bash" | "sh" | "shell" | "zsh" => .Shell
+        "python" | "py" => .Python
+        "typescript" | "ts" | "javascript" | "js" => .Js
+        "yaml" | "yml" => .Yaml
+        "json" => .Json
+        "gcode" | "g-code" => .Gcode
+        "diff" | "patch" => .Diff
+        _ => .Plain
+    }
+}
+
+priv fn keyword(kind: Syntax, word: str) -> bool {
+    match kind {
+        .Blood => word is "as" | "assert" | "break" | "catch" | "const" | "continue"
+            | "defer" | "effect" | "else" | "enum" | "errdefer" | "fail" | "fails" | "false"
+            | "fn" | "for" | "if" | "impl" | "in" | "is" | "let" | "loop" | "match"
+            | "move" | "mut" | "namespace" | "needs" | "priv" | "provide" | "pub"
+            | "requires" | "return" | "struct" | "test" | "trait" | "true" | "try" | "while"
+        .Ml => word is "and" | "as" | "assert" | "begin" | "class" | "constraint" | "do" | "done"
+            | "downto" | "else" | "end" | "exception" | "external" | "false" | "for" | "fun"
+            | "function" | "functor" | "if" | "in" | "include" | "inherit" | "initializer" | "lazy"
+            | "let" | "match" | "method" | "module" | "mutable" | "new" | "nonrec" | "object" | "of"
+            | "open" | "or" | "private" | "rec" | "sig" | "struct" | "then" | "to" | "true" | "try"
+            | "type" | "val" | "virtual" | "when" | "while" | "with"
+        .Python => word is "and" | "as" | "assert" | "async" | "await" | "break" | "class" | "continue"
+            | "def" | "del" | "elif" | "else" | "except" | "False" | "finally" | "for" | "from"
+            | "global" | "if" | "import" | "in" | "is" | "lambda" | "None" | "nonlocal" | "not"
+            | "or" | "pass" | "raise" | "return" | "True" | "try" | "while" | "with" | "yield"
+        .Js => word is "async" | "await" | "break" | "case" | "catch" | "class" | "const" | "continue"
+            | "default" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for"
+            | "from" | "function" | "if" | "implements" | "import" | "in" | "interface" | "let"
+            | "new" | "null" | "of" | "return" | "static" | "switch" | "this" | "throw" | "true"
+            | "try" | "type" | "typeof" | "undefined" | "var" | "void" | "while"
+        .Shell => word is "case" | "do" | "done" | "elif" | "else" | "esac" | "export" | "fi"
+            | "for" | "function" | "if" | "in" | "local" | "return" | "set" | "then" | "until" | "while"
+        .Json | .Yaml => word is "true" | "false" | "null"
+        .Gcode | .Diff | .Plain => false
+    }
+}
+
+priv fn token(mut out: str, kind: str, text: str) {
+    if !kind.is_empty() { out.push("<span class=\"tok-$kind\">") }
+    out.push(marrow.escape_attr(text))
+    if !kind.is_empty() { out.push("</span>") }
+}
+
+priv fn comment_end(s: str, start: u64) -> u64 {
+    let depth: u64 = 1
+    let i = start + 2
+    while i + 1 < s.len() {
+        if s.byte(i) == '(' && s.byte(i + 1) == '*' {
+            depth += 1
+            i += 2
+        } else if s.byte(i) == '*' && s.byte(i + 1) == ')' {
+            i += 2
+            depth -= 1
+            if depth == 0 { return i }
+        } else { i += 1 }
+    }
+    s.len()
+}
+
+priv fn quote_end(s: str, start: u64) -> u64 {
+    let i = start + 1
+    while i < s.len() {
+        if s.byte(i) == s.byte(start) { return i + 1 }
+        if s.byte(i) == '\\' && i + 1 < s.len() { i += 1 }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn code_tokens(mut out: str, kind: Syntax, s: str) {
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let next: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        let start = i
+        let style = ""
+        if kind == .Ml && b == '(' && next == '*' {
+            i = comment_end(s, i)
+            style = "com"
+        } else if (kind is .Js | .Blood && b == '/' && next == '/') || (kind is .Shell | .Python | .Yaml && b == '#') {
+            i = s.find_from("\n", i) ?? s.len()
+            style = "com"
+        } else if b == '"' || (b == '\'' && !(kind is .Ml | .Json)) {
+            i = quote_end(s, i)
+            style = if kind == .Json && std.text.trim_start_view(s[i..s.len()]).starts_with(":") { "key" } else { "str" }
+        } else if std.text.is_ascii_digit(b) || (kind == .Json && b == '-' && std.text.is_ascii_digit(next)) {
+            i += 1
+            while i < s.len() && (std.text.is_ascii_hexdigit(s.byte(i)) || s.byte(i) is '.' | '_' | 'x' | 'X') {
+                i += 1
+            }
+            style = "num"
+        } else if std.text.is_ascii_alpha(b) || b == '_' {
+            i += 1
+            while i < s.len() && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) is '_' | '\'') { i += 1 }
+            if keyword(kind, s[start..i]) { style = "kw" }
+            else if kind is .Ml | .Blood && std.text.is_ascii_upper(b) { style = "type" }
+        } else { i += 1 }
+        if !style.is_empty() {
+            out.push(marrow.escape_attr(s[plain..start].clone()))
+            token(mut out, style, s[start..i])
+            plain = i
+        }
+    }
+    out.push(marrow.escape_attr(s[plain..s.len()].clone()))
+}
+
+priv fn gcode_line(mut out: str, s: str) {
+    let end = s.find(";") ?? s.len()
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i + 1 < end {
+        let b = s.byte(i)
+        let command = b is 'G' | 'M' | 'T'
+        let axis = b is 'X' | 'Y' | 'Z' | 'E' | 'F' | 'S' | 'P' | 'I' | 'J' | 'K' | 'R'
+        let num = if axis && s.byte(i + 1) == '-' { i + 2 } else { i + 1 }
+        if (!command && !axis) || num >= end || !std.text.is_ascii_digit(s.byte(num)) {
+            i += 1
+            continue
+        }
+        out.push(marrow.escape_attr(s[plain..i].clone()))
+        let pos = num
+        let dot = false
+        while pos < end {
+            if s.byte(pos) == '.' && !dot { dot = true }
+            else if !std.text.is_ascii_digit(s.byte(pos)) { break }
+            pos += 1
+        }
+        if command {
+            token(mut out, "kw", s[i..pos])
+        } else {
+            token(mut out, "type", s[i..i + 1])
+            token(mut out, "num", s[i + 1..pos])
+        }
+        i = pos
+        plain = pos
+    }
+    out.push(marrow.escape_attr(s[plain..end].clone()))
+    if end < s.len() { token(mut out, "com", s[end..s.len()]) }
+}
+
+priv fn yaml_line(mut out: str, s: str) {
+    let i = s.find(":") ?? s.len()
+    if std.text.trim_start_view(s).starts_with("#") {
+        token(mut out, "com", s)
+    } else if i > 0 && i < s.len() && !s[0..i].contains("\"") {
+        token(mut out, "key", s[0..i])
+        out.push(":")
+        code_tokens(mut out, .Yaml, s[i + 1..s.len()])
+    } else { out.push(marrow.escape_attr(s)) }
+}
+
+priv fn diff_line(mut out: str, s: str) {
+    let style = if s.starts_with("@@") { "type" }
+        else if s.starts_with("+") && !s.starts_with("+++") { "add" }
+        else if s.starts_with("-") && !s.starts_with("---") { "del" }
+        else { "" }
+    token(mut out, style, s)
+}
+
+priv fn language(raw: str) -> str {
+    let s = std.text.ascii_lower_str(raw.trim())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && !(b is '-' | '_' | '+') { return "" }
+    }
+    s
+}
+
+pub fn code_block(raw: str, code: str) -> str {
+    let lang = language(raw)
+    let kind = syntax(lang)
+    let out = "<pre class=\"code-block\""
+    if lang.is_empty() { out.push("><code>") }
+    else { out.push(" data-lang=\"$lang\"><code class=\"language-$lang\">") }
+    match kind {
+        .Plain => out.push(marrow.escape_attr(code))
+        .Gcode | .Yaml | .Diff => {
+            let lines = std.text.split_views(code, "\n")
+            for i in 0..lines.len() {
+                if i > 0 { out.push("\n") }
+                if kind == .Gcode { gcode_line(mut out, lines[i]) }
+                else if kind == .Yaml { yaml_line(mut out, lines[i]) }
+                else { diff_line(mut out, lines[i]) }
+            }
+        }
+        _ => code_tokens(mut out, kind, code)
+    }
+    out.push("</code></pre>\n")
+    out
+}

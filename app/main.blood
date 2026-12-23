@@ -1,0 +1,115 @@
+namespace app
+
+priv fn project_path(root: str, path: str) -> str {
+    if root == "." || path.starts_with("/") { path.clone() } else { std.path.join(root, path) }
+}
+
+priv fn sources(content: str) -> Vec<ichor.Source> needs { std.sys.Fs } fails { marrow.Invalid, std.sys.IoError } {
+    let result: Vec<ichor.Source> = []
+    for entry in daywalk.list_dir(content)? {
+        if entry.name.starts_with(".") || !entry.name.ends_with(".md") { continue }
+        let path = std.path.join(content, entry.name)
+        if !(entry.kind is .File) { fail marrow.Invalid { message: "expected a regular Markdown file at $path" } }
+        let slug = entry.name[0..entry.name.len() - 3].clone()
+        let text = daywalk.read_text(path)?
+        result.push(ichor.Source { path, slug, text })
+    }
+    result
+}
+
+priv fn scaffold(args: Args, content: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { marrow.Invalid, std.sys.IoError } {
+    let title = args.operand ?? ""
+    let slug = if args.flags.get_view("--slug") is .Some(raw) {
+        marrow.validate_name(raw)?
+        raw.to_owned()
+    } else { marrow.suggest_slug(title)? }
+    let date = if args.flags.get_view("--date") is .Some(raw) {
+        raw.to_owned()
+    } else { std.time.format_date(std.time.local(std.sys.Clock.wall())?.date) }
+    let tags: Vec<str> = []
+    if args.flags.lookup("--tags") is .Some(raw) { tags = raw.split(",") }
+    let text = ichor.draft(title, date, tags)?
+    let path = std.path.join(daywalk.require_directory(content)?, "$slug.md")
+    daywalk.write_new(path, text) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail marrow.Invalid { message: "post already exists: $path" }
+        _ => ?
+    }
+    "Created $path"
+}
+
+priv fn fragment(args: Args) -> str needs { std.sys.Fs, std.sys.Stdio } fails { marrow.Invalid, std.sys.IoError } {
+    let path = args.operand ?? "-"
+    let raw = if path == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024)?
+        bytes.to_str() catch {
+            std.Malformed { at } => fail marrow.Invalid { message: "invalid UTF-8 on stdin at byte $at" }
+        }
+    } else { daywalk.read_text(path)? }
+    let options = gloss.Options { path: path.clone(), cards: args.flags.contains("--cards") }
+    if args.flags.contains("--frontmatter") {
+        let doc = epitaph.parse(raw)?
+        options.first_line = doc.line
+        return gloss.to_html(doc.body, options)?
+    }
+    gloss.to_html(raw, options)?
+}
+
+priv fn summary(s: ichor.Summary) -> str {
+    "${s.posts} posts, ${s.articles} articles, ${s.tags} tags, ${s.generated} generated files, ${s.assets} assets"
+}
+
+priv fn run(args: Args) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { marrow.Invalid, std.sys.IoError } {
+    let root = args.flags.get("--root") ?? "."
+    let content = project_path(root, "content")
+    match args.command {
+        "init" => init(args.operand ?? ".", args.flags.contains("--bare"))?
+        "new" => scaffold(args, content)?
+        "render" => fragment(args)?
+        "check" | "build" => {
+            let path = project_path(root, "site.sexp")
+            let assets = project_path(root, "public")
+            let config = ichor.parse_config(daywalk.read_text(path)?) catch {
+                marrow.Invalid { message } => fail marrow.Invalid { message: "$path: $message" }
+                _ => ?
+            }
+            let site = ichor.plan(config, sources(content)?, daywalk.load_assets(assets)?, args.flags.contains("--drafts"))?
+            if args.command == "check" { return "Check passed (${summary(site.summary)})" }
+            let output = project_path(root, args.flags.get("--output") ?? "dist")
+            let dest = daywalk.Destination {
+                output: output.clone(), assets, protect: [path, content, project_path(root, ".git"), project_path(root, ".gitignore")]
+                force: args.flags.contains("--force")
+            }
+            if daywalk.publish(site.files, dest)? is .Some(warning) {
+                std.sys.Stdio.eprintln("Warning: $warning")
+            }
+            "Built $output (${summary(site.summary)})"
+        }
+        "version" => VERSION
+        _ => usage(args.operand ?? "")
+    }
+}
+
+priv fn cli(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let args = parse_args(argv)?
+        let result = run(args)?
+        std.sys.Stdio.write_out(result)?
+        if args.command != "render" { std.sys.Stdio.write_out("\n")? }
+        0
+    } catch {
+        marrow.Invalid { message } => {
+            std.sys.Stdio.eprintln("ichor: $message")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("ichor: $path: ${kind.message()}")
+            1
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        cli(std.os.args())
+    }
+}

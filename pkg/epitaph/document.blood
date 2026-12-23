@@ -1,0 +1,93 @@
+namespace epitaph
+
+/// Parsed metadata and a body with one-based source locations.
+pub struct Document {
+    priv doc: yaml.Doc
+    priv root: yaml.NodeId
+    pub body: str
+    pub line: u64
+}
+
+priv fn delimiter(line: str) -> bool {
+    if !line.starts_with("---") { return false }
+    for i in 3..line.len() {
+        if line.byte(i) != ' ' && line.byte(i) != '\t' { return false }
+    }
+    true
+}
+
+/// Read exactly one YAML mapping between column-zero --- delimiters.
+pub fn parse(raw: str) -> Document fails { marrow.Invalid } {
+    let s = raw.replace("\r\n", "\n")
+    let first = s.find("\n") ?? s.len()
+    if !delimiter(s[0..first]) {
+        fail marrow.Invalid { message: "document must begin with a column-zero '---' YAML frontmatter delimiter" }
+    }
+    let start = first + 1
+    let pos = start
+    let line: u64 = 2
+    while pos <= s.len() {
+        let end = s.find_from("\n", pos) ?? s.len()
+        if delimiter(s[pos..end]) {
+            let yaml_end = if pos == start { pos } else { pos - 1 }
+            let doc = parse_yaml(s[start..yaml_end].clone())?
+            let root = doc.root_id() ?? yaml.NodeId { idx: 0 }
+            if doc.root_id().is_some() && !(yaml_value(doc, root) is .Mapping | .Null) {
+                fail marrow.Invalid { message: "YAML frontmatter must be a key-value mapping" }
+            }
+            let body = if end == s.len() { "" } else { s[end + 1..s.len()].clone() }
+            return Document { doc, root, body, line: line + 1 }
+        }
+        pos = end + 1
+        line += 1
+    }
+    fail marrow.Invalid { message: "unterminated YAML frontmatter block (missing closing '---')" }
+}
+
+/// A string field with surrounding whitespace removed. Reject missing, null
+/// or blank content when required. Otherwise absent or null means "".
+pub fn Document.text(d: Document, key: str, required: bool = false) -> str fails { marrow.Invalid } {
+    string_field(d.doc, d.root, key, required)?
+}
+
+/// Missing flags take the supplied default. Explicit null remains invalid.
+pub fn Document.flag(d: Document, key: str, default_value: bool = false) -> bool fails { marrow.Invalid } {
+    if !d.doc.get(d.root, key).is_some() { return default_value }
+    bool_field(d.doc, d.root, key)?
+}
+
+/// A missing sequence returns an empty vector. Preserve order and duplicates.
+pub fn Document.list(d: Document, key: str) -> Vec<str> fails { marrow.Invalid } {
+    strings(d.doc, d.root, key)?
+}
+
+pub fn Document.has(d: Document, key: str) -> bool {
+    d.doc.get(d.root, key).is_some()
+}
+
+/// Inspect the actual scalar type, including null and missing.
+pub fn Document.field(d: Document, key: str) -> Value {
+    lookup(d.doc, d.root, key)
+}
+
+/// Escape a string for a double-quoted YAML scalar, including the quotes.
+pub fn quote(value: str) -> str fails { marrow.Invalid } {
+    marrow.validate_text(value, true)?
+    let escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        .replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029")
+    "\"$escaped\""
+}
+
+/// Top-level keys in source order, for callers that enforce a schema.
+pub fn Document.keys(d: Document) -> Vec<str> {
+    let keys: Vec<str> = []
+    if d.doc.root_id().is_none() || !(d.doc.kind(d.root) is .Map) { return keys }
+    let child = d.doc.first_child(d.root)
+    while child is .Some(key) {
+        if d.doc.as_str(key) is .Some(name) { keys.push(name.clone()) }
+        let .Some(value) = d.doc.next_child(d.root, key) else { break }
+        child = d.doc.next_child(d.root, value)
+    }
+    keys
+}

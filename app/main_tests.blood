@@ -1,0 +1,85 @@
+namespace app
+
+test "initialize, check without writing, create drafts and rebuild a site in memory" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        assert cli(["init", "journal"]) == 0
+        assert cli(["init", "journal"]) == 1
+        assert cli(["check", "--root", "journal"]) == 0
+        assert !(std.sys.Fs.exists("journal/dist")?)
+        assert cli(["new", "The long night", "--root", "journal", "--tags", "ink,yes,ink"]) == 0
+        let markdown = daywalk.read_text("journal/content/the-long-night.md")?
+        assert markdown.contains("date: 1970-01-01") && markdown.contains("tags: [\"ink\", \"yes\"]")
+        assert cli(["new", "Other", "--root", "journal", "--slug", "the-long-night"]) == 1
+        assert daywalk.read_text("journal/content/the-long-night.md")? == markdown
+        assert cli(["build", "--root", "journal", "--drafts"]) == 0
+        assert std.sys.Fs.exists("journal/dist/posts/the-long-night/index.html")?
+        assert cli(["build", "--root", "journal"]) == 0
+        assert !(std.sys.Fs.exists("journal/dist/posts/the-long-night/index.html")?)
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("2 posts, 2 articles, 3 tags")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("post already exists")
+        let html = daywalk.read_text("journal/dist/posts/tiny-programs/index.html")?
+        assert html.contains("tok-kw") && html.contains("callout-tip")
+    }
+}
+
+test "build failure never replaces the last good site" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        assert cli(["init", "--bare"]) == 0
+        assert cli(["build", "--output", "html"]) == 0
+        let home = daywalk.read_text("html/index.html")?
+        assert home.contains("No published posts")
+        std.sys.write_text("content/bad.md", "---\ntitle: Bad\ndate: 2020-01-01\n---\n[wrong](/#oops)")?
+        assert cli(["build", "--output", "html"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("content/bad.md:5 [link]")
+        assert daywalk.read_text("html/index.html")? == home
+        assert !(std.sys.Fs.exists("html/posts/bad")?)
+    }
+}
+
+test "build refuses slugs, symlinks and targets that overlap the project" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        assert cli(["init", "--bare"]) == 0
+        assert cli(["new", "Bad", "--slug", "../bad"]) == 1
+        assert cli(["new", "Bad", "--tags", "x,,y"]) == 1
+        assert cli(["new", "Bad", "--date", "2025-02-29"]) == 1
+        assert !(std.sys.Fs.exists("content/bad.md")?)
+        std.sys.Fs.make_dir_all(".git")?
+        for path in [".", "..", "public", "content", ".git", ".git/objects", "site.sexp"] {
+            assert cli(["build", "--force", "--output", path.clone()]) == 1
+        }
+        std.sys.Fs.symlink("../site.sexp", "public/leak")?
+        assert cli(["check"]) == 1
+        std.sys.Fs.remove("public/leak")?
+        std.sys.Fs.symlink("../site.sexp", "content/root.md")?
+        assert cli(["build"]) == 1
+        assert !(std.sys.Fs.exists("dist")?)
+    }
+}
+
+test "render works with stdin and files without a project" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("Hello **you**.")
+        assert cli(["render", "-"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "<p>Hello <strong>you</strong>.</p>\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.write_text("piece.md", "---\ntitle: Test\n---\n## Head")?
+        assert cli(["render", "--frontmatter", "piece.md"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.starts_with("<h2 id=\"head\">")
+        std.sys.Stdio.Capture.feed_text("```callout what\nOops\n```")
+        assert cli(["render", "-"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown callout kind")
+    }
+}
+
+test "argument errors never become writes" {
+    assert (try parse_args(["check", "--output", "out"])).is_err()
+    assert (try parse_args(["build", "--force", "--force"])).is_err()
+    assert (try parse_args(["build", "--output", "--drafts"])).is_err()
+    assert (try parse_args(["init", "--force"])).is_err()
+    assert (try parse_args(["new", "--date", "2020-02-03"])).is_err()
+    assert (try parse_args(["new", "a", "b"])).is_err()
+    assert (try parse_args(["n"])).is_err()
+    assert parse_args(["new", "--", "--hello"])?.operand == .Some("--hello")
+    assert parse_args(["--version"])?.command == "version"
+    assert parse_args(["build", "--help"])?.command == "help"
+}

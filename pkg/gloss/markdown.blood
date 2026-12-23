@@ -1,0 +1,170 @@
+namespace gloss
+
+priv fn render_fence(mut r: Render, info: str, body: str, line: u64, depth: u64) -> str {
+    let clean = info.trim()
+    let pos = std.text.find_byte_from(clean, 0) { b => std.text.is_ascii_space(b) } ?? clean.len()
+    let lang = clean[0..pos].clone()
+    let code = std.text.strip_suffix(body, "\n") ?? body.clone()
+    if lang == "math" { return "\\[\n${marrow.escape_markdown(body)}\\]\n" }
+    if lang == "callout" {
+        let arg = std.text.ascii_lower_str(clean[pos..clean.len()].trim())
+        let (kind, label) = match arg {
+            "tip" => ("tip", "Tip")
+            "warn" | "warning" => ("warning", "Warning")
+            "" | "note" => ("note", "Note")
+            _ => {
+                marrow.problem(mut r.issues, r.path, lang, "unknown callout kind (expected note, tip, or warning): $arg", line)
+                ("note", "Note")
+            }
+        }
+        let inner = render_scope(mut r, code, line + 1, depth + 1)
+        return "<aside class=\"callout callout-$kind\"><div class=\"callout-title\">$label</div><div class=\"callout-body\">$inner</div></aside>\n"
+    }
+    try {
+        match lang {
+            "print-spec" if r.cards => print_spec(code)?
+            "vlan-table" if r.cards => vlan_table(code)?
+            _ => code_block(lang, code)
+        }
+    } catch {
+        marrow.Invalid { message } => {
+            marrow.problem(mut r.issues, r.path, lang, message, line)
+            code_block("yaml", code)
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Task { None, Pending, Checked, Cancelled }
+
+// Cmarkit strips task markers before deciding whether the item starts
+// with a heading, quote or fence. md does it later, on paragraphs only.
+// Identify real list items with md first, then parse their stripped source.
+priv fn task_source(raw: str, mut markers: Map<u64, Task>) -> str {
+    if !raw.contains("]") || !raw.contains("[") { return raw.clone() }
+    let src: [u8] = raw
+    let out = ""
+    let pos: u64 = 0
+    md.parse_events(raw, .Document) { batch, mut _sc =>
+        for i in 0..batch.events.len() {
+            if !(batch.events[i] is .Item { .. }) { continue }
+            let span = batch.sources[i]
+            let at = span.start
+            if at < pos { continue }
+            while at < span.end && std.text.is_ascii_digit(src[at]) { at += 1 }
+            if at >= span.end || !(src[at] is '-' | '+' | '*' | '.' | ')') { continue }
+            at += 1
+            while at < span.end && (src[at] == ' ' || src[at] == '\t') { at += 1 }
+            if at >= span.end || src[at] != '[' { continue }
+            let end = std.bytes.find_byte(src, at + 1, std.num.min(at + 6, span.end), ']')
+            if end >= span.end || src[end] != ']' { continue }
+            if end + 1 < span.end && !(src[end + 1] is ' ' | '\n' | '\r') { continue }
+            let marker = raw[at + 1..end]
+            if marker.is_empty() || std.text.decode_char(marker, 0).len != marker.len() { continue }
+            let state = match marker {
+                "~" => Task.Cancelled
+                " " => Task.Pending
+                _ => Task.Checked
+            }
+            markers.insert(out.len() + span.start - pos, state)
+            out.push(raw[pos..at])
+            pos = end + 1
+            if pos < span.end && src[pos] == ' ' { pos += 1 }
+        }
+    }
+    out.push(raw[pos..raw.len()])
+    out
+}
+
+priv fn begin_item(mut out: str, kind: md.ListKind, position: md.ItemPosition, task: Task) {
+    if position is .First { .. } {
+        match kind {
+            .Bullet => out.push("<ul>\n")
+            .Ordered(start) => {
+                if start == 1 { out.push("<ol>\n") }
+                else { out.push("<ol start=\"$start\">\n") }
+            }
+        }
+    }
+    out.push("<li>")
+    if !(task is .None) {
+        out.push("<div class=\"task\"><input type=\"checkbox\" disabled")
+        if task is .Checked { out.push(" checked") }
+        out.push(if task is .Cancelled { "><del>" } else { "><div>" })
+    }
+}
+
+priv fn end_item(mut out: str, mut tasks: Vec<Task>) {
+    match tasks.pop() ?? Task.None {
+        .None => {}
+        .Cancelled => out.push("</del></div>")
+        .Checked | .Pending => out.push("</div></div>")
+    }
+    out.push("</li>\n")
+}
+
+priv fn render_blocks(mut r: Render, raw: str, first: u64, depth: u64, prefix_bytes: u64 = 0) -> str {
+    let out = ""
+    let tasks: Vec<Task> = []
+    let offset = prefix_bytes
+    let line = first
+    let markers: Map<u64, Task> = Map.new()
+    let prepared = task_source(raw, mut markers)
+    let source: [u8] = prepared
+    md.parse_events(prepared, .Document) { batch, mut sc =>
+        let events = batch.events
+        for i in 0..events.len() {
+            let start = batch.sources[i].start
+            if start < prefix_bytes { continue }
+            if start > offset {
+                line += std.bytes.count_byte(source[offset..start], '\n')
+                offset = start
+            }
+            let followed = i + 1 < events.len() && !(events[i + 1] is .EndItem | .EndList { .. })
+            match events[i] {
+                .Quote(count) => out.push(std.text.repeat("<blockquote>\n", count))
+                .EndQuote(count) => out.push(std.text.repeat("</blockquote>\n", count))
+                .Item { kind, position, task } => {
+                    let state = markers.get(start) ?? match task {
+                        .Checked => Task.Checked
+                        .Unchecked => Task.Pending
+                        .None => Task.None
+                    }
+                    begin_item(mut out, kind, position, state)
+                    tasks.push(state)
+                    if followed && !md.is_tight_para(events, i + 1) { out.push("\n") }
+                }
+                .EndList { kind, count } => {
+                    for _ in 0..count {
+                        end_item(mut out, mut tasks)
+                        out.push(if kind is .Bullet { "</ul>\n" } else { "</ol>\n" })
+                    }
+                }
+                .EndItem => end_item(mut out, mut tasks)
+                .Heading { level, text } => out.push(heading(mut r, mut sc, text.slice(batch.text), line, level))
+                .Rule => out.push("<hr>\n")
+                .Code { info, text } => {
+                    let lang = utf8(info.slice(batch.text))
+                    let code = utf8(text.slice(batch.text))
+                    out.push(render_fence(mut r, lang, code, line, depth))
+                }
+                .Raw(_) => out.push("<!-- CommonMark HTML block omitted -->\n")
+                .Table { text, .. } | .Para { text, .. } => {
+                    let tight = md.is_tight_para(events, i)
+                    let bytes = text.slice(batch.text)
+                    out.push(paragraph(mut r, mut sc, bytes, line, tight, followed))
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn render_scope(mut r: Render, raw: str, first: u64, depth: u64) -> str {
+    if depth > 64 {
+        marrow.problem(mut r.issues, r.path, "callout", "callout nesting is too deep", first)
+        return ""
+    }
+    let body = collect_notes(mut r, raw, first)
+    render_blocks(mut r, body, first, depth)
+}

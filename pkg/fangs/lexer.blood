@@ -1,0 +1,136 @@
+namespace fangs
+
+priv enum Token {
+    Open
+    Close
+    Atom(str)
+    Discard
+}
+
+priv fn quoted_atom(s: str, mut pos: u64) -> str fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    pos += 1
+    while pos < s.len() {
+        let c = s.byte(pos)
+        pos += 1
+        if c == '"' {
+            return buf.to_str() catch {
+                std.Malformed { .. } => fail Error { message: "invalid UTF-8 in quoted atom" }
+            }
+        }
+        if c != '\\' {
+            buf.push_byte(c)
+            continue
+        }
+        if pos >= s.len() { break }
+        let b = s.byte(pos)
+        pos += 1
+        match b {
+            'n' => buf.push_byte('\n')
+            't' => buf.push_byte('\t')
+            'r' => buf.push_byte('\r')
+            'b' => buf.push_byte(8)
+            '"' | '\\' | '\'' | ' ' => buf.push_byte(b)
+            '\n' => {
+                while pos < s.len() && (s.byte(pos) == ' ' || s.byte(pos) == '\t') { pos += 1 }
+            }
+            'x' => {
+                if pos + 2 > s.len() { break }
+                let .Some(hi) = std.enc.hex_nibble(s.byte(pos)) else { break }
+                let .Some(lo) = std.enc.hex_nibble(s.byte(pos + 1)) else { break }
+                buf.push_byte(hi * 16 + lo)
+                pos += 2
+            }
+            _ if std.text.is_ascii_digit(b) => {
+                if pos + 2 > s.len() || !std.text.is_ascii_digit(s.byte(pos))
+                    || !std.text.is_ascii_digit(s.byte(pos + 1)) { break }
+                let n = std.num.parse_u64(s[pos - 1..pos + 2]) ?? 256
+                if n > 255 { break }
+                buf.push_byte(n.to_u8())
+                pos += 2
+            }
+            _ => {
+                buf.push_byte('\\')
+                buf.push_byte(b)
+            }
+        }
+    }
+    fail Error { message: "invalid or unterminated quoted atom" }
+}
+
+// #; skips the next complete expression. Track skipped lists explicitly
+// so nested comments neither consume the next field nor recurse on input.
+priv fn uncomment(move tokens: Vec<Token>) -> Vec<Token> fails { Error } {
+    let out: Vec<Token> = []
+    let pending: u64 = 0
+    let skipped: Vec<u64> = []
+    for token in tokens {
+        if token is .Discard { pending += 1; continue }
+        if token is .Close && pending > 0 {
+            fail Error { message: "missing expression after #;" }
+        }
+        if pending == 0 && skipped.is_empty() {
+            out.push(token.clone())
+            continue
+        }
+        match token {
+            .Open => {
+                if pending > 0 { pending -= 1 }
+                skipped.push(pending)
+                pending = 0
+            }
+            .Close => { pending = skipped.pop() ?? 0 }
+            .Atom(_) => { if pending > 0 { pending -= 1 } }
+            .Discard => {}
+        }
+    }
+    if pending > 0 || !skipped.is_empty() {
+        fail Error { message: "incomplete expression after #;" }
+    }
+    out
+}
+
+priv fn tokenize(s: str) -> Vec<Token> fails { Error } {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    let depth: u64 = 0
+    let has_discards = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '#' && i + 1 < s.len() && s.byte(i + 1) == '|' {
+            depth += 1
+            i += 2
+        } else if depth > 0 && b == '"' {
+            quoted_atom(s, mut i)?
+        } else if depth > 0 {
+            if b == '|' && i + 1 < s.len() && s.byte(i + 1) == '#' {
+                depth -= 1
+                i += 1
+            }
+            i += 1
+        } else if b == '#' && i + 1 < s.len() && s.byte(i + 1) == ';' {
+            has_discards = true
+            out.push(.Discard)
+            i += 2
+        } else if b == ';' {
+            i = s.find_from("\n", i) ?? s.len()
+        } else if std.text.is_ascii_space(b) {
+            i += 1
+        } else if b == '(' || b == ')' {
+            out.push(if b == '(' { Token.Open } else { Token.Close })
+            i += 1
+        } else if b == '"' {
+            out.push(.Atom(quoted_atom(s, mut i)?))
+        } else {
+            let start = i
+            while i < s.len() {
+                let c = s.byte(i)
+                if std.text.is_ascii_space(c) || c == ';' || c == '(' || c == ')' || c == '"' { break }
+                i += 1
+            }
+            out.push(.Atom(s[start..i].clone()))
+        }
+    }
+    if depth > 0 { fail Error { message: "unterminated config comment" } }
+    if has_discards { uncomment(move out)? } else { out }
+}

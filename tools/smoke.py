@@ -1,0 +1,135 @@
+"""Exercise the release executable on disk, including real XML and HTML parsers."""
+
+import argparse
+from html.parser import HTMLParser
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from urllib.parse import unquote, urljoin, urlsplit
+from xml.etree import ElementTree as ET
+
+ORIGIN = "https://example.org"
+
+
+class Page(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.ids = set()
+        self.links = []
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        assert tag != "script", "Unexpected script in static HTML"
+        for name, value in attrs:
+            if name == "id":
+                assert value and value not in self.ids, f"Duplicate ID {value}"
+                self.ids.add(value)
+            if name in ("href", "src"):
+                assert value, f"Empty {name} on {tag}"
+                self.links.append(value)
+
+
+def check_site(root):
+    pages = {p.relative_to(root).as_posix(): Page(p.read_text(encoding="utf-8"))
+             for p in root.rglob("*.html")}
+    for path, page in pages.items():
+        assert {"top", "main"} <= page.ids
+        for link in page.links:
+            url = urlsplit(urljoin(f"{ORIGIN}/{path}", link))
+            if url.netloc != "example.org":
+                continue
+            target = unquote(url.path).lstrip("/")
+            if not target or target.endswith("/"):
+                target += "index.html"
+            assert (root / target).is_file(), f"Broken link on {path}: {link}"
+            if url.fragment and target in pages:
+                assert unquote(url.fragment) in pages[target].ids, f"Missing ID on {path}: {link}"
+    rss = ET.parse(root / "rss.xml")
+    atom = ET.parse(root / "atom.xml")
+    sitemap = ET.parse(root / "sitemap.xml")
+    assert len(rss.findall("./channel/item")) == 2
+    assert len(atom.findall("{http://www.w3.org/2005/Atom}entry")) == 2
+    locs = [entry.text for entry in sitemap.iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc")]
+    expected = {f"{ORIGIN}/" + name[:-len("index.html")] for name in pages if name != "404.html"}
+    assert len(locs) == len(expected) and set(locs) == expected
+    assert ET.parse(root / "seal.svg").getroot().tag == "{http://www.w3.org/2000/svg}svg"
+
+
+def snapshot(root):
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def exercise(binary, project):
+    def run(*args, good=True, stdin=b""):
+        proc = subprocess.run([binary, *args], cwd=project, capture_output=True,
+                              timeout=30, input=stdin)
+        assert proc.returncode == (0 if good else 1), (args, proc.stderr)
+        return (proc.stdout if good else proc.stderr).decode()
+
+    assert run("--version").strip() == "ichor 0.1.0"
+    assert run("render", "-", stdin=b"**Hello**") == "<p><strong>Hello</strong></p>\n"
+    assert "invalid UTF-8" in run("render", "-", good=False, stdin=b"\xff")
+    run("init")
+    run("init", good=False)
+    output = project / "dist"
+    content = project / "content"
+    public = project / "public"
+    image = public / "file 25%.png"
+    image.write_bytes(bytes(range(256)))
+    (public / ".hidden").write_text("skip", encoding="utf-8")
+    with (content / "last-light.md").open("a", encoding="utf-8") as post:
+        post.write("\n![Example](/file%2025%25.png)\n\n<script>bad()</script>\n")
+    run("check")
+    assert not output.exists()
+    run("build")
+    original = snapshot(output)
+    check_site(output)
+    assert (output / image.name).read_bytes() == image.read_bytes()
+    assert not (output / ".hidden").exists()
+    run("build")
+    assert snapshot(output) == original, "Rebuilding changed the output"
+    run("new", "A & B", "--date", "2024-02-29", "--tags", "essay,true,essay")
+    run("new", "A & B", good=False)
+    run("build", "--drafts")
+    assert (output / "posts/a-b/index.html").is_file()
+    run("build")
+    assert snapshot(output) == original, "Draft changes leaked into the published site"
+    bad = content / "bad.md"
+    bad.write_text("---\ntitle: Missing\ndate: 2024-03-02\n---\n[oops](/#unknown)", encoding="utf-8")
+    assert "bad.md:5 [link]" in run("check", good=False)
+    run("build", good=False)
+    assert snapshot(output) == original
+    bad.unlink()
+    foreign = project / "foreign"
+    foreign.mkdir()
+    (foreign / "sentinel").write_text("preserved", encoding="utf-8")
+    run("build", "--output", "foreign", good=False)
+    assert (foreign / "sentinel").read_text(encoding="utf-8") == "preserved"
+    for target in (".", "..", "content", "public", "site.sexp"):
+        run("build", "--force", "--output", target, good=False)
+    if os.name == "posix":
+        (public / "leak").symlink_to("../site.sexp")
+        run("check", good=False)
+        (public / "leak").unlink()
+        (project / "alias").symlink_to("foreign", target_is_directory=True)
+        run("build", "--force", "--output", "alias/out", good=False)
+        assert not (foreign / "out").exists()
+    run("init", "empty", "--bare")
+    run("build", "--root", "empty", "--output", "out")
+    assert "No published posts" in (project / "empty/out/index.html").read_text(encoding="utf-8")
+    assert snapshot(output) == original
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path, default=Path("bin/ichor"), nargs="?")
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="ichor-site-") as tmp:
+        exercise(args.binary.resolve(strict=True), Path(tmp).resolve())
+    print("Passed CLI, HTML links, feeds, sitemap, assets and output safety")
+
+
+if __name__ == "__main__":
+    main()

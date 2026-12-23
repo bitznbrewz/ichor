@@ -1,0 +1,8 @@
+Package {
+    name: "daywalk"
+    version: "0.1.0"
+    caps: [.Fs]
+    deps: [
+        Dep { name: "marrow" }
+    ]
+}

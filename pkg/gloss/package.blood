@@ -1,0 +1,11 @@
+Package {
+    name: "gloss"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "marrow" }
+        Dep { name: "epitaph" }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "yaml", source: .Blood }
+    ]
+}

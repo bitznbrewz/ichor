@@ -1,0 +1,153 @@
+namespace epitaph
+
+// yaml.Doc supplies syntax, scalar style and decoded text. Match the OCaml
+// yaml library's implicit scalar types on plain and explicitly tagged scalars.
+pub enum Value {
+    Missing
+    Null
+    Bool(bool)
+    Number(f64)
+    Text(str)
+    List(yaml.NodeId)
+    Mapping
+}
+
+// OCaml's float_of_string also accepts digit separators and hexadecimal
+// floating point literals. This matters even for text fields like titles.
+priv fn scalar_number(raw: str) -> Option<f64> {
+    let s = raw.replace("_", "")
+    if (try std.num.parse_f64(s)) is .Ok(n) { return .Some(n) }
+    let negative = s.starts_with("-")
+    let i: u64 = if negative || s.starts_with("+") { 1 } else { 0 }
+    if i + 2 >= s.len() || s.byte(i) != '0' || std.text.ascii_lower(s.byte(i + 1)) != 'x' { return .None }
+    i += 2
+    let point = false
+    let any = false
+    let value: f64 = 0.0
+    let exponent: f64 = 0.0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c == '.' && !point { point = true; continue }
+        if c == 'p' || c == 'P' {
+            let parsed: Option<i64> = try std.num.parse_i64(s[i..s.len()])
+            let .Some(n) = parsed else { return .None }
+            exponent += n.to_f64()
+            break
+        }
+        let .Some(d) = std.enc.hex_nibble(c) else { return .None }
+        value = value * 16.0 + d.to_f64()
+        if point { exponent -= 4.0 }
+        any = true
+    }
+    if !any { return .None }
+    let signed = if negative { -value } else { value }
+    .Some(signed * std.f64.pow(2.0, exponent))
+}
+
+priv fn yaml_value(doc: yaml.Doc, id: yaml.NodeId) -> Value {
+    match doc.kind(id) {
+        .Seq => return .List(id)
+        .Map => return .Mapping
+        .Doc | .Alias => return .Null
+        .Scalar => {}
+    }
+    let s = doc.as_str(id) ?? ""
+    if !(doc.scalar_style(id) is .Plain) && doc.tag(id).is_none() { return .Text(s) }
+    match s {
+        "" | "~" | "null" | "Null" | "NULL" => .Null
+        "y" | "Y" | "yes" | "Yes" | "YES" | "true" | "True" | "TRUE" | "on" | "On" | "ON" => .Bool(true)
+        "n" | "N" | "no" | "No" | "NO" | "false" | "False" | "FALSE" | "off" | "Off" | "OFF" => .Bool(false)
+        ".inf" => .Number(std.f64.INFINITY)
+        "-.inf" => .Number(std.f64.NEG_INFINITY)
+        ".nan" | ".NaN" | ".NAN" => .Number(std.f64.NAN)
+        _ => {
+            if scalar_number(s) is .Some(n) { return .Number(n) }
+            .Text(s)
+        }
+    }
+}
+
+pub fn parse_yaml(raw: str) -> yaml.Doc fails { marrow.Invalid } {
+    let doc = yaml.Doc.parse_all_with(raw, yaml.Options { allow_duplicate_keys: false }) catch {
+        yaml.Error { msg, line, col, .. } => fail marrow.Invalid { message: "failed to parse YAML at $line:$col: $msg" }
+    }
+    if doc.doc_count() > 1 { fail marrow.Invalid { message: "YAML must contain at most one document" } }
+    // Check the entire tree, including unrecognized metadata and nested maps.
+    for i in 0..doc.node_count() {
+        let id = yaml.NodeId { idx: i.to_u32() }
+        if doc.kind(id) is .Alias { fail marrow.Invalid { message: "YAML aliases are not supported" } }
+        if doc.kind(id) is .Map {
+            let child = doc.first_child(id)
+            while child is .Some(key) {
+                let .Some(name) = doc.as_str(key) else { fail marrow.Invalid { message: "expected scalar key" } }
+                if name == "<<" { fail marrow.Invalid { message: "YAML merge key ('<<') is not supported" } }
+                let .Some(value) = doc.next_child(id, key) else { fail marrow.Invalid { message: "expected mapping value" } }
+                child = doc.next_child(id, value)
+            }
+        }
+    }
+    doc
+}
+
+pub fn lookup(doc: yaml.Doc, root: yaml.NodeId, key: str) -> Value {
+    if doc.get(root, key) is .Some(id) { return yaml_value(doc, id) }
+    .Missing
+}
+
+priv fn wrong_type(key: str, expected: str, actual: Value) -> marrow.Invalid {
+    let kind = match actual {
+        .Missing => "missing"
+        .Null => "null"
+        .Bool(_) => "bool"
+        .Number(_) => "number"
+        .Text(_) => "string"
+        .List(_) => "list"
+        .Mapping => "mapping"
+    }
+    marrow.Invalid { message: "field has unexpected type (key $key) (expected $expected) (actual_kind $kind)" }
+}
+
+pub fn string_field(doc: yaml.Doc, root: yaml.NodeId, key: str, required: bool = false) -> str fails { marrow.Invalid } {
+    let value = lookup(doc, root, key)
+    match value {
+        .Missing | .Null => {
+            if required { fail marrow.Invalid { message: "missing required field (key $key)" } }
+            ""
+        }
+        .Text(raw) => {
+            let text = marrow.strip(raw)
+            if required && text.is_empty() { fail marrow.Invalid { message: "field must not be empty (key $key)" } }
+            marrow.validate_text(text)?
+            text
+        }
+        _ => fail wrong_type(key, "string", value)
+    }
+}
+
+priv fn bool_field(doc: yaml.Doc, root: yaml.NodeId, key: str, required: bool = false) -> bool fails { marrow.Invalid } {
+    let value = lookup(doc, root, key)
+    match value {
+        .Missing => {
+            if required { fail marrow.Invalid { message: "missing required field (key $key)" } }
+            false
+        }
+        .Bool(b) => b
+        _ => fail wrong_type(key, "bool", value)
+    }
+}
+
+pub fn strings(doc: yaml.Doc, root: yaml.NodeId, key: str) -> Vec<str> fails { marrow.Invalid } {
+    let tags = lookup(doc, root, key)
+    if tags is .Missing { return [] }
+    let .List(id) = tags else { fail wrong_type(key, "string list", tags) }
+    let items: Vec<str> = []
+    let next = doc.first_child(id)
+    while next is .Some(child) {
+        let value = yaml_value(doc, child)
+        let .Text(s) = value else { fail wrong_type("$key[${items.len()}]", "string", value) }
+        items.push(s.clone())
+        next = doc.next_child(id, child)
+    }
+    items
+}

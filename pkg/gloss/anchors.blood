@@ -1,0 +1,72 @@
+namespace gloss
+
+priv fn upper_bound(keys: [u32], n: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = keys.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if keys[mid] <= n { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+// Cmarkit strips Unicode punctuation and symbols and uses full case
+// folding. Blood's simple lowercase covers all but the exceptional mappings.
+priv fn push_folded(mut out: str, cp: u32) {
+    let at = upper_bound(FOLD_KEYS, cp)
+    if at > 0 && FOLD_KEYS[at - 1] == cp {
+        out.push(FOLD_VALUES[at - 1])
+    } else {
+        std.text.push_char(mut out, std.text.lower_char(std.text.Char(cp)))
+    }
+}
+
+pub fn heading_base(plain: str) -> str {
+    let out = ""
+    let blank = false
+    for cp in plain.chars() {
+        if cp == 32 || cp == 9 {
+            blank = !out.is_empty()
+            continue
+        }
+        if blank { out.push("-") }
+        blank = false
+        if cp == 45 || cp == 95 || upper_bound(SYMBOL_BOUNDS, cp) % 2 == 0 {
+            push_folded(mut out, cp)
+        }
+    }
+    if out.trim().is_empty() { "section" } else { out.trim() }
+}
+
+priv fn note_base(label: str) -> str {
+    let out = "fn"
+    let start: u64 = 0
+    while start < label.len() && label.byte(start) == '^' { start += 1 }
+    if start < label.len() { out.push("-") }
+    for i in start..label.len() {
+        let b = label.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' {
+            std.text.push_char(mut out, std.text.Char(std.text.ascii_lower(b).to_u32()))
+        } else { out.push("-") }
+    }
+    out
+}
+
+priv struct Anchors {
+    reserved: Set<str> = Set.new()
+    ids: Set<str> = Set.new()
+    headings: Set<str> = Set.new()
+    next: Map<str, u64> = Map.new()
+}
+
+priv fn allocate(mut anchors: Anchors, base: str) -> str {
+    let id = base.clone()
+    let k = anchors.next.get(base) ?? 2
+    while anchors.ids.contains(id) || anchors.reserved.contains(id) {
+        id = "$base-$k"
+        k += 1
+    }
+    anchors.next.insert(base.clone(), k)
+    anchors.ids.insert(id.clone())
+    id
+}

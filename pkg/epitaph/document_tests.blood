@@ -1,0 +1,55 @@
+namespace epitaph
+
+test "only a column-zero delimiter ends the YAML document" {
+    let data = parse("--- \t\r\nexternal: false\r\ndescription: |\n  One\n  ---\n  Two\ndraft: true\n---\nPrivate\n")?
+    assert data.line == 9
+    assert data.body == "Private\n"
+    assert string_field(data.doc, data.root, "description")? == "One\n---\nTwo"
+    assert bool_field(data.doc, data.root, "draft")?
+    assert !bool_field(data.doc, data.root, "external", true)?
+    assert !bool_field(data.doc, data.root, "featured")?
+    assert (try bool_field(data.doc, data.root, "missing", true)).is_err()
+}
+
+test "reject malformed, ambiguous or multi-document YAML" {
+    for raw in [
+        " ---\n---", "---\n  ---\n", "---\n- item\n---",
+        "---\ndraft: false\ndraft: true\n---", "---\n<<: {draft: true}\n---",
+        "---\nother: [{<<: {draft: yes}}]\n---", "---\na: &foo yes\ndraft: *foo\n---",
+        "---\ntitle: First\n...\ndraft: true\n---", "---\ntitle: [\n---"
+    ] {
+        assert (try parse(raw)).is_err()
+    }
+    for value in ["", "null", "~", "\"yes\"", "2", "[]"] {
+        let fm = parse("---\ndraft: $value\n---")?
+        assert (try bool_field(fm.doc, fm.root, "draft")).is_err()
+    }
+    let empty = parse("---\n---")?
+    assert (try string_field(empty.doc, empty.root, "title", true)).is_err()
+    let bad = parse("---\ntitle: \"Bad \\uFFFE Title\"\n---")?
+    assert (try string_field(bad.doc, bad.root, "title", true)).is_err()
+}
+
+test "high level accessors preserve YAML types, order and explicit nulls" {
+    let d = parse("---\ntitle: \" A & B \"\ntags: [\"on\", ink, ink]\nprice: 5.5\nnullable: null\n---\nHello")?
+    assert d.text("title", true)? == "A & B"
+    assert d.list("tags")? == ["on", "ink", "ink"]
+    assert d.flag("draft", true)?
+    assert d.field("price") is .Number(n) && n == 5.5
+    assert !d.has("unknown") && d.has("nullable")
+    assert d.field("nullable") is .Null
+    assert (try d.flag("nullable")).is_err()
+    assert (try d.text("price")).is_err()
+    assert d.body == "Hello" && d.line == 7
+}
+
+@tag("tape")
+test "arbitrary YAML-looking text survives quoting" (seed: u64, mut t: std.Tape) {
+    let parts = ["\"", "\t", "\r", "\n", "$", "\\", "☾", "on", "true", "---", "!", "*", ">", "[", "&"]
+    let s = "a"
+    for _ in 0..30 { s.push(parts[t.pick(parts.len())]) }
+    s.push("z")
+    let field = quote(s)?
+    let data = parse("---\ntitle: $field\n---\n")?
+    assert data.text("title", true)? == s
+}

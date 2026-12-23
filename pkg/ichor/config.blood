@@ -1,0 +1,71 @@
+/// A pure site planner. Call plan() with strings and a list of asset names.
+namespace ichor
+
+@derive(Eq)
+pub struct Config {
+    pub title: str
+    /// HTTP(S) origin, without a path.
+    pub base: str
+    pub description: str = ""
+    pub author: str = ""
+    pub lang: str = "en"
+    pub accent: str = "#a02f38"
+    pub cards: bool = false
+}
+
+priv fn checked(move config: Config) -> Config fails { marrow.Invalid } {
+    for value in [config.title.clone(), config.description.clone(), config.author.clone()] {
+        marrow.validate_text(value)?
+    }
+    if marrow.strip(config.title).is_empty() { fail marrow.Invalid { message: "title is required" } }
+    let _ = mirror.Index.new(config.base)?
+    if config.base.ends_with("/") {
+        config.base = config.base[0..config.base.len() - 1].clone()
+    }
+    if config.lang.is_empty() || !std.text.is_ascii_alpha(config.lang.byte(0)) {
+        fail marrow.Invalid { message: "expected a language code, e.g. en or fr-CA" }
+    }
+    for part in config.lang.split("-") {
+        if part.is_empty() || part.len() > 8 { fail marrow.Invalid { message: "invalid language code" } }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_alnum(part.byte(i)) { fail marrow.Invalid { message: "invalid language code" } }
+        }
+    }
+    let accent = config.accent
+    if accent.len() != 7 || !accent.starts_with("#") {
+        fail marrow.Invalid { message: "accent must be a hex color, e.g. #a02f38" }
+    }
+    for i in 1..7 {
+        if std.enc.hex_nibble(accent.byte(i)).is_none() {
+            fail marrow.Invalid { message: "accent must be a hex color, e.g. #a02f38" }
+        }
+    }
+    config
+}
+
+/// Parse a flat S-expression record. Unknown and duplicate fields are errors.
+pub fn parse_config(raw: str) -> Config fails { marrow.Invalid } {
+    let fields = fangs.record(raw) catch {
+        fangs.Error { message } => fail marrow.Invalid { message }
+    }
+    for key in fields.keys() {
+        if !(key is "title" | "base_url" | "description" | "author" | "lang" | "accent" | "cards") {
+            fail marrow.Invalid { message: "unknown site setting '$key'" }
+        }
+    }
+    let cards = match marrow.strip(fields.get("cards") ?? "false") {
+        "true" => true
+        "false" => false
+        _ => fail marrow.Invalid { message: "cards expects true or false" }
+    }
+    if !fields.contains("base_url") { fail marrow.Invalid { message: "base_url is required" } }
+    checked(Config {
+        title: marrow.strip(fields.get("title") ?? "")
+        base: marrow.strip(fields.get("base_url") ?? "")
+        description: marrow.strip(fields.get("description") ?? "")
+        author: marrow.strip(fields.get("author") ?? "")
+        lang: marrow.strip(fields.get("lang") ?? "en")
+        accent: marrow.strip(fields.get("accent") ?? "#a02f38")
+        cards
+    })?
+}

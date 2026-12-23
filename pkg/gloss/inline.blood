@@ -1,0 +1,192 @@
+namespace gloss
+
+// md events borrow the parser's scratch buffers. Consume each event in the
+// callback and only retain owned strings in the output and link index.
+priv fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "�" }
+
+priv fn inline_tag(tag: md.Tag) -> str {
+    match tag {
+        .Em => "em"
+        .Strong => "strong"
+        .Del => "del"
+    }
+}
+
+priv fn title_attr(title: Option<[u8]>) -> str {
+    if title is .Some(bytes) && !bytes.is_empty() {
+        return " title=\"${marrow.escape_markdown(utf8(bytes))}\""
+    }
+    ""
+}
+
+priv fn plain_event(mut plain: str, event: md.Inline) {
+    match event {
+        .Text(text) | .Code(text) => plain.push(utf8(text))
+        .Autolink { text, .. } => plain.push("<${utf8(text)}>")
+        .Break(kind) => plain.push(if kind is .Hard { "\n" } else { " " })
+        _ => {}
+    }
+}
+
+priv struct InlineOutput {
+    line: u64
+    html: str = ""
+    image_depth: u64 = 0
+    alt: str = ""
+    title: str = ""
+    source: str = ""
+    cursor: u64 = 0
+    at: u64 = 0
+    note: Option<u64> = .None
+    label: str = ""
+    before: str = ""
+}
+
+// md resolves references before emitting md.Link and doesn't expose their
+// spelling. Usually the visible label identifies a full reference. When
+// it equals the definition, distinguish [^a][^a] from [^a] and [^a][].
+priv fn full_reference(mut out: InlineOutput, key: str) -> bool {
+    let full = label_key(out.label) != key
+    let s = out.source
+    while out.cursor < s.len() {
+        let begin = s.find_from("[^", out.cursor) ?? s.len()
+        if begin == s.len() { break }
+        let end = s.find_from("]", begin + 2) ?? s.len()
+        out.cursor = end + 1
+        if end == s.len() || label_key(s[begin + 1..end]) != key { continue }
+        if !full && s[out.cursor..s.len()].starts_with("[^") {
+            let next = s.find_from("]", out.cursor + 2) ?? s.len()
+            if next < s.len() && label_key(s[out.cursor + 1..next]) == key {
+                out.cursor = next + 1
+                return true
+            }
+        }
+        break
+    }
+    full
+}
+
+// Most line breaks arrive as Break events. md folds newlines inside
+// code spans and link destinations before emitting the inline events.
+// Keep a source cursor only for paragraphs that cross a line boundary.
+priv fn advance_line(mut out: InlineOutput, event: md.Inline) {
+    let s = out.source
+    if out.at >= s.len() { return }
+    let count: u64 = 0
+    match event {
+        .Break(_) => { count = 1 }
+        .Text(bytes) | .Html(bytes) => { count = std.bytes.count_byte(bytes, '\n') }
+        .Code(_) | .EndLink | .EndImage => {
+            let marker = if event is .Code(_) { "`" } else { "]" }
+            let start = s.find_from(marker, out.at) ?? s.len()
+            if start >= s.len() { return }
+            let end = inline_literal_end(s, start)
+            let source: [u8] = s
+            out.line += std.bytes.count_byte(source[start..end], '\n')
+            out.at = end
+        }
+        _ => {}
+    }
+    for _ in 0..count {
+        if out.at < s.len() { out.at = (s.find_from("\n", out.at) ?? s.len()) + 1 }
+        out.line += 1
+    }
+}
+
+priv fn render_event(mut r: Render, mut out: InlineOutput, event: md.Inline) {
+    let line = out.line
+    advance_line(mut out, event)
+    if out.note.is_some() { plain_event(mut out.label, event) }
+    if out.image_depth > 0 {
+        match event {
+            .Image { .. } => { out.image_depth += 1 }
+            .EndImage => {
+                out.image_depth -= 1
+                if out.image_depth == 0 {
+                    out.html.push("${marrow.escape_markdown(out.alt)}\"${out.title} >")
+                    out.alt.clear()
+                }
+            }
+            _ => plain_event(mut out.alt, event)
+        }
+        return
+    }
+    match event {
+        .Text(s) => out.html.push(marrow.escape_markdown(utf8(s)))
+        .Html(_) => out.html.push("<!-- CommonMark raw HTML omitted -->")
+        .Code(s) => out.html.push("<code>${marrow.escape_markdown(utf8(s))}</code>")
+        .Open(tag) => out.html.push("<${inline_tag(tag)}>")
+        .Close(tag) => out.html.push("</${inline_tag(tag)}>")
+        .Break(kind) => out.html.push(if kind is .Hard { "<br>\n" } else { "\n" })
+        .Autolink { kind, text, .. } => {
+            let label = utf8(text)
+            let target = match kind {
+                .Email => "mailto:$label"
+                .Www => "http://$label"
+                .Uri | .Address => label.clone()
+            }
+            out.html.push("<a href=\"${marrow.markdown_href(target)}\">${marrow.escape_markdown(label)}</a>")
+            if !(kind is .Email) { r.links.push(marrow.Link { target, line, image: false }) }
+        }
+        .Link { dest, title, .. } => {
+            let target = utf8(dest)
+            if note_index(r, target) is .Some(index) {
+                out.note = .Some(index)
+                out.before = std.mem.take(mut out.html)
+                out.label.clear()
+            } else {
+                out.html.push("<a href=\"${marrow.markdown_href(target)}\"${title_attr(title)}>")
+                r.links.push(marrow.Link { target, line, image: false })
+            }
+        }
+        .EndLink => {
+            if out.note is .Some(index) {
+                let full = full_reference(mut out, r.notes[index].label)
+                let link = note_link(mut r, index, full, out.html)
+                out.html = std.mem.take(mut out.before)
+                out.html.push(link)
+                out.note = .None
+            } else { out.html.push("</a>") }
+        }
+        .Image { dest, title, .. } => {
+            let target = utf8(dest)
+            out.html.push("<img src=\"${marrow.markdown_href(target)}\" alt=\"")
+            out.title = title_attr(title)
+            out.image_depth = 1
+            r.links.push(marrow.Link { target, line, image: true })
+        }
+        .EndImage => {}
+    }
+}
+
+priv fn inline_html(mut r: Render, mut sc: md.Inlines, text: [u8], line: u64, cell: bool = false) -> str {
+    if std.bytes.count_byte(text, '$') >= 2 || std.bytes.count_byte(text, '~') >= 3 {
+        let expanded = protect_literals(utf8(text))
+        return parsed_inline(mut r, mut sc, expanded, line, cell)
+    }
+    parsed_inline(mut r, mut sc, text, line, cell)
+}
+
+priv fn parsed_inline(mut r: Render, mut sc: md.Inlines, text: [u8], line: u64, cell: bool) -> str {
+    let out = InlineOutput { line }
+    if std.bytes.count_byte(text, '\n') > 0 || (!r.notes.is_empty() && std.bytes.count_byte(text, '^') >= 2) {
+        out.source = utf8(text)
+    }
+    if cell {
+        sc.parse_cell(text) { event => render_event(mut r, mut out, event) }
+    } else {
+        sc.parse(text) { event => render_event(mut r, mut out, event) }
+    }
+    out.html
+}
+
+priv fn heading(mut r: Render, mut sc: md.Inlines, text: [u8], line: u64, level: u64) -> str {
+    let plain = ""
+    sc.parse(text) { event => plain_event(mut plain, event) }
+    let id = allocate(mut r.anchors, heading_base(plain))
+    r.anchors.headings.insert(id.clone())
+    let escaped = marrow.escape_attr(id)
+    let html = inline_html(mut r, mut sc, text, line)
+    let label = if plain.trim().is_empty() { "Link to this section" } else { "Link to ${marrow.escape_attr(plain)}" }
+    "<h$level id=\"$escaped\">$html<a class=\"anchor\" aria-label=\"$label\" href=\"#$escaped\">#</a></h$level>\n"
+}

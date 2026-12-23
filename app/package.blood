@@ -1,0 +1,13 @@
+Package {
+    name: "app"
+    version: "0.1.0"
+    entry: "app.main"
+    caps: [.Fs, .Stdio, .Clock, .Env]
+    deps: [
+        Dep { name: "ichor" }
+        Dep { name: "marrow" }
+        Dep { name: "daywalk", caps: [.Fs] }
+        Dep { name: "gloss" }
+        Dep { name: "epitaph" }
+    ]
+}
