@@ -1,0 +1,92 @@
+namespace ichor.preview
+
+priv layer Sample: Files {
+    fn read(path: str) -> Option<Vec<u8>> {
+        match path {
+            "index.html" => .Some(std.bytes.of_str("Home"))
+            "404.html" => .Some(std.bytes.of_str("Missing"))
+            "posts/notes/index.html" => .Some(std.bytes.of_str("Notes"))
+            "a b/árbol.svg" => .Some(std.bytes.of_str("<svg/>"))
+            "images/100%.png" => .Some([137, 80, 0, 255])
+            "images/file%2Fname" => .Some([0])
+            _ => .None
+        }
+    }
+}
+
+priv fn visit(path: str, query: str = "") -> Reply needs { Files } {
+    serve(Request { host: "127.0.0.1:3000", port: 3000, path: path.clone(), query: query.clone() })
+}
+
+test "directory and file routes preserve paths, queries, media types and binary data" {
+    provide { Sample } {
+        assert visit("/").body == std.bytes.of_str("Home")
+        assert visit("/index.html").content_type == "text/html; charset=utf-8"
+        assert visit("/posts/notes/").body == std.bytes.of_str("Notes")
+        let moved = visit("/posts/notes", "id=1&tag=red%20ink")
+        assert moved.status == 308 && moved.location == "/posts/notes/?id=1&tag=red%20ink"
+        assert visit("/posts/notes", "q=a\r\nb").status == 400
+        assert visit("/a%20b/%C3%A1rbol.svg").content_type == "image/svg+xml"
+        assert visit("/images/100%25.png", "v=4").body == [137, 80, 0, 255]
+        assert visit("/images/file%252Fname").status == 200
+        assert visit("/posts/").status == 404
+        assert visit("/gone").body == std.bytes.of_str("Missing")
+        assert serve(Request { host: "LOCALHOST:3000", port: 3000, path: "/" }).status == 200
+    }
+}
+
+priv layer Never: Files {
+    fn read(_path: str) -> Option<Vec<u8>> {
+        assert false
+        .None
+    }
+}
+
+test "untrusted host and unsafe path segments never reach the reader" {
+    provide { Never } {
+        for host in ["", "other.example:3000", "localhost:9999", "127.0.0.1.example:3000"] {
+            assert serve(Request { host: host.clone(), port: 3000, path: "/" }).status == 403
+        }
+        for path in [
+            "abc", "//other.test", "/a//b", "/.", "/..", "/dir/../part", "/%2E%2e/a",
+            "/.daywalk-output", "/a/%2Eenv", "/.git/config", "/a%2fb", "/%5Cfile", "/a\\b",
+            "/%00", "/%0D", "/file%3Astream", "/%C0%AF", "/bad%", "/bad%2x"
+        ] { assert visit(path).status == 400 }
+    }
+}
+
+test "ports are decimal and asset types have a safe fallback" {
+    assert port("0")? == 0 && port("65535")? == 65535
+    for raw in ["", " 80", "-1", "+1", "65536", "70000", "000000", "1e2"] {
+        assert (try port(raw)).is_err()
+    }
+    assert content_type("fonts/Title.WOFF2") == "font/woff2"
+    assert content_type("app.js").starts_with("text/javascript")
+    assert content_type("style.css").starts_with("text/css")
+    assert content_type("rss.xml").starts_with("application/rss+xml")
+    assert content_type("atom.xml").starts_with("application/atom+xml")
+    assert content_type("sitemap.xml").starts_with("application/xml")
+    assert content_type("favicon.ico") == "image/x-icon"
+    assert content_type("binary") == "application/octet-stream"
+}
+
+test "any accepted URL resolves to visible relative components" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let alphabet = "abc_. /\\%EF205c9:"
+    let raw = "/"
+    let size = t.uint_span(0, 80)
+    for _ in 0..size {
+        let i = t.pick(alphabet.len())
+        raw.push(alphabet[i..i + 1])
+    }
+    assert relative_path("/%2e%2e$raw").is_none()
+    if relative_path(raw) is .Some(path) {
+        ichor.validate_path(path)?
+        for part in path.split("/") {
+            assert !part.is_empty() && !part.starts_with(".") && !part.contains(":")
+        }
+        let encoded = "/"
+        std.enc.push_percent(mut encoded, path, .Path)
+        assert relative_path(encoded) == .Some(path)
+    }
+}

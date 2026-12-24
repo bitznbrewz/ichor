@@ -58,13 +58,14 @@ priv fn summary(s: ichor.Summary) -> str {
     "${s.posts} posts, ${s.articles} articles, ${s.tags} tags, ${s.generated} generated files, ${s.assets} assets"
 }
 
-priv fn run(args: Args) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { ichor.Invalid, std.sys.IoError } {
+priv fn run(args: Args) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Listener } fails { ichor.Invalid, std.sys.IoError } {
     let root = args.flags.get("--root") ?? "."
     let content = project_path(root, "content")
     match args.command {
         "init" => init(args.operand ?? ".", args.flags.contains("--bare"))?
         "new" => scaffold(args, content)?
         "render" => fragment(args)?
+        "serve" => preview(project_path(root, args.flags.get("--output") ?? "dist"), args.flags.get("--port") ?? "8000")?
         "check" | "build" => {
             let path = project_path(root, "site.sexp")
             let assets = project_path(root, "public")
@@ -89,7 +90,7 @@ priv fn run(args: Args) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio 
     }
 }
 
-priv fn cli(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn cli(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Listener } {
     try {
         let args = parse_args(argv)?
         let result = run(args)?
@@ -109,7 +110,7 @@ priv fn cli(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, LocalServer } {
         cli(std.os.args())
     }
 }

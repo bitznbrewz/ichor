@@ -8,12 +8,12 @@ Ichor ships as one native executable and [one Blood library](docs/libraries.md).
 
 ## Build the CLI
 
-Use [Blood 0.0.19](https://github.com/anomalyco/blood) and Git. The first build fetches the pinned Markdown and YAML packages.
+Use [Blood 0.0.19](https://github.com/anomalyco/blood) and Git. The first build fetches the pinned Markdown, YAML and HTTP packages and their dependencies.
 
 ```sh
 git clone https://github.com/bitznbrewz/ichor.git
 cd ichor
-git switch --detach v0.1.2
+git switch --detach v0.2.0
 blood pkg fetch
 mkdir -p bin
 blood build --release app.main -o bin/ichor
@@ -31,10 +31,10 @@ ichor init journal
 cd journal
 ichor check
 ichor build
-python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
+ichor serve
 ```
 
-Open [localhost:8000](http://127.0.0.1:8000/). Python is optional and only serves the built files in this example. Use `ichor init journal --bare` to skip the example posts.
+Open [127.0.0.1:8000](http://127.0.0.1:8000/). Run `ichor build` in another terminal after edits, then refresh the page. Stop the server with Ctrl-C. Use `ichor init journal --bare` to skip the example posts.
 
 Edit `site.sexp` to set your title and public origin before deploying. Override the theme in `public/site.css`. All page URLs are relative to the root of your domain.
 
@@ -42,6 +42,7 @@ Edit `site.sexp` to set your title and public origin before deploying. Override 
 ichor new "A little night music" --tags music,notes
 ichor check --drafts
 ichor build --drafts --output preview
+ichor serve --output preview --port 8080
 ```
 
 The new post lives at `content/a-little-night-music.md`. Change `draft: true` to `draft: false` when ready. Run `ichor build` and deploy the contents of `dist/`. A draft build includes drafts in the listings and feeds, so keep preview output private.
@@ -62,7 +63,7 @@ ichor render --frontmatter content/a-little-night-music.md
 Add Ichor once to a Blood project. Rendering, frontmatter, link checks and site planning all work without filesystem or network permissions.
 
 ```sh
-blood pkg add github:bitznbrewz/ichor@v0.1.2
+blood pkg add github:bitznbrewz/ichor@v0.2.0
 blood pkg lock
 ```
 
@@ -86,6 +87,7 @@ test "render a post and check its fragment" {
 | Read typed YAML metadata | `ichor.frontmatter.parse` |
 | Check links and images offline | `ichor.links.Index` |
 | Write a site to disk | `ichor build` in the CLI |
+| Preview a built site locally | [`ichor serve`](docs/publishing.md#local-preview) or [`ichor.preview.serve`](docs/libraries.md#preview-a-site) |
 
 Upgrading from the original seven packages? [See the migration guide](docs/libraries.md#upgrading-from-v010). The CLI commands and existing output directories continue to work.
 

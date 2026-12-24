@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.0
+
+- Run `ichor serve` after a build for a local preview on `127.0.0.1:8000`. Select the project, output directory and port with `--root`, `--output` and `--port`. Rebuild in another terminal to refresh the preview.
+- Serve directory indexes, binary assets and custom 404 pages. The server restricts access to marked output directories and refuses hidden paths and symlinks.
+- Use `ichor.preview.serve` with a `Files` layer to resolve GET and HEAD requests in your own app. Existing library users need no new capabilities or dependencies.
+
 ## v0.1.2
 
 ### One library and one CLI

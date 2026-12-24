@@ -1,7 +1,6 @@
 Package {
     name: "ichor"
-    version: "0.1.2"
-    caps: []
+    version: "0.2.0"
     deps: [
         Dep { name: "md", source: .Blood }
         Dep { name: "yaml", source: .Blood }

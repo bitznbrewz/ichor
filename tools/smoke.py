@@ -2,8 +2,11 @@
 
 import argparse
 from html.parser import HTMLParser
+from http.client import HTTPConnection
 import os
 from pathlib import Path
+import re
+import select
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -62,6 +65,59 @@ def snapshot(root):
     return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def preview(binary, project, run):
+    """Use the real HTTP transport on an OS-assigned loopback port."""
+    output = project / "dist"
+    with subprocess.Popen([binary, "serve", "--port", "0"], cwd=project,
+                          stdout=subprocess.PIPE, text=True) as server:
+        try:
+            assert select.select([server.stdout], [], [], 10)[0], "Preview did not start"
+            line = server.stdout.readline()
+            match = re.search(r"http://127\.0\.0\.1:(\d+)/", line)
+            assert match, line
+            port = int(match[1])
+            assert 0 < port <= 65535
+            assert "could not listen" in run("serve", "--port", str(port), good=False)
+
+            def request(path, status=200, method="GET", headers=None):
+                client = HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    client.request(method, path, headers=headers or {})
+                    result = client.getresponse()
+                    body = result.read()
+                    assert result.status == status, (method, path, result.status)
+                    return result.headers, body
+                finally:
+                    client.close()
+
+            home = (output / "index.html").read_bytes()
+            headers, body = request("/")
+            assert body == home and headers["Cache-Control"] == "no-store"
+            headers, body = request("/", method="HEAD")
+            assert not body and int(headers["Content-Length"]) == len(home)
+            assert request("/posts/last-light?x=1", 308)[0]["Location"] == "/posts/last-light/?x=1"
+            assert request("/posts/last-light/")[1] == (output / "posts/last-light/index.html").read_bytes()
+            headers, body = request("/file%2025%25.png?v=1")
+            assert body == (output / "file 25%.png").read_bytes() and headers["Content-Type"] == "image/png"
+            assert request("/empty.bin")[1] == b""
+            assert request("/", 405, "POST")[0]["Allow"] == "GET, HEAD"
+            request("/", 403, headers={"Host": "example.org"})
+            request("/%2e%2e/site.sexp", 400)
+            request("/.daywalk-output", 400)
+            missing = (output / "404.html").read_bytes()
+            assert request("/gone", 404)[1] == missing
+            (output / "link").symlink_to("../site.sexp")
+            (output / "alias").symlink_to("../content", target_is_directory=True)
+            assert request("/link", 404)[1] == missing
+            assert request("/alias/last-light.md", 404)[1] == missing
+            run("build")
+            assert request("/")[1] == home
+            assert not (output / "link").is_symlink()
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+
+
 def exercise(binary, project):
     def run(*args, good=True, stdin=b""):
         proc = subprocess.run([binary, *args], cwd=project, capture_output=True,
@@ -69,7 +125,7 @@ def exercise(binary, project):
         assert proc.returncode == (0 if good else 1), (args, proc.stderr)
         return (proc.stdout if good else proc.stderr).decode()
 
-    assert run("--version").strip() == "ichor 0.1.2"
+    assert run("--version").strip() == "ichor 0.2.0"
     assert run("render", "-", stdin=b"**Hello**") == "<p><strong>Hello</strong></p>\n"
     prose = b"Paragraph\n[^1]: Original text.\n\nSee[^1].\n"
     assert "Original text." in run("render", "-", stdin=prose)
@@ -92,6 +148,8 @@ def exercise(binary, project):
         post.write("\n[Loopback](https://[::1]:8080/test?a=1&b=2#here)\n")
     run("check")
     assert not output.exists()
+    assert "build first" in run("serve", good=False)
+    run("serve", "--output", "content", good=False)
     run("build")
     original = snapshot(output)
     check_site(output)
@@ -102,6 +160,8 @@ def exercise(binary, project):
     if os.name == "posix":
         assert not (output / image.name).stat().st_mode & 0o111
     assert not (output / ".hidden").exists()
+    if os.name == "posix":
+        preview(binary, project, run)
     run("build")
     assert snapshot(output) == original, "Rebuilding changed the output"
     run("new", "A & B", "--date", "2024-02-29", "--tags", "essay,true,essay")
@@ -156,7 +216,7 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory(prefix="ichor-site-") as tmp:
         exercise(args.binary.resolve(strict=True), Path(tmp).resolve())
-    print("Passed CLI, HTML links, feeds, sitemap, assets and output safety")
+    print("Passed CLI, preview, HTML links, feeds, sitemap, assets and output safety")
 
 
 if __name__ == "__main__":

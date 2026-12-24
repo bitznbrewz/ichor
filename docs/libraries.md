@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Publishing guide](publishing.md) · [Migration](#upgrading-from-v010)
 
-One dependency provides the site planner, Markdown renderer, YAML reader and offline link index. Ichor v0.1.2 targets Blood 0.0.19. The library declares `caps: []`. The CLI handles filesystem access, including safe directory replacement.
+One dependency provides the site planner, Markdown renderer, YAML reader, offline link index and preview routing. Ichor v0.2.0 targets Blood 0.0.19. The library works with `caps: []` in the consuming project. Only the CLI depends on Blood’s HTTP package, opens sockets and accesses the filesystem.
 
 ## Install
 
@@ -11,7 +11,7 @@ Start a new library or run the last two commands in an existing project.
 ```sh
 blood new reader --lib
 cd reader
-blood pkg add github:bitznbrewz/ichor@v0.1.2
+blood pkg add github:bitznbrewz/ichor@v0.2.0
 blood pkg lock
 ```
 
@@ -148,11 +148,37 @@ test "read structured data" {
 }
 ```
 
+## Preview a site
+
+Pass the raw URL path, the query without its leading `?`, the Host header and the listening port to `ichor.preview.serve`. Supply a `Files` layer that reads relative paths beneath your generated root. A map, a site plan or a directory can back this layer. When using files on disk, reject symlinks and non-regular files. The [CLI adapter](../app/serve.blood) shows how to do that with a published site.
+
+```blood
+namespace reader
+
+priv layer Journal: ichor.preview.Files {
+    fn read(path: str) -> Option<Vec<u8>> {
+        if path == "notes/index.html" { return .Some(std.bytes.of_str("<h1>Notes</h1>")) }
+        .None
+    }
+}
+
+test "preview a page in memory" {
+    provide { Journal } {
+        let request = ichor.preview.Request { host: "localhost:8000", port: 8000, path: "/notes/" }
+        let reply = ichor.preview.serve(request)
+        assert reply.status == 200
+        assert reply.body == std.bytes.of_str("<h1>Notes</h1>")
+    }
+}
+```
+
+The resolver accepts `localhost` and `127.0.0.1` on the supplied port. For GET or HEAD, return the status, content type and any nonempty `location` as the Location header. Send the body only for GET. Missing files use your `404.html` when available. A request for `/notes` redirects to `/notes/` if the index exists.
+
 ## Upgrading from v0.1.0
 
 **This version changes the package API.** Existing site projects can use the same CLI commands, settings, content and output directories. Blood clients should remove their old Ichor package declarations, add the root dependency above, update call sites and regenerate the lockfile. No `--path`, `--name` or `--caps` flags are required. Keep any capabilities your own application uses.
 
-| Previous package | v0.1.2 |
+| Previous package | v0.2.0 |
 | --- | --- |
 | `ichor` from `pkg/ichor` | `ichor` from the repository root |
 | `marrow` | Shared types and helpers such as `ichor.Invalid`, `ichor.Diagnostic`, `ichor.Output` and `ichor.suggest_slug` |

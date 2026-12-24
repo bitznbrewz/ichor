@@ -57,13 +57,18 @@ priv fn list_dir(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails {
     listing.entries
 }
 
-priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+priv fn read_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
     no_symlinks(path)?
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close(move fd)?
     if !(std.sys.Fs.stat_fd(fd)?.kind is .File) { fail ichor.Invalid { message: "expected regular file '$path'" } }
     let bytes = std.bytes.Bytes.new()
     while std.sys.Fs.read_some(fd, mut bytes)? > 0 {}
+    bytes
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { ichor.Invalid, std.sys.IoError } {
+    let bytes = read_file(path)?
     bytes.to_str() catch {
         std.Malformed { at } => fail ichor.Invalid { message: "$path: invalid UTF-8 at byte $at" }
     }

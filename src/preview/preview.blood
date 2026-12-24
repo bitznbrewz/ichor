@@ -1,0 +1,118 @@
+namespace ichor.preview
+
+/// A reader rooted at the published output. Only regular files are visible.
+/// The host supplies the filesystem policy. Tests can use a map instead.
+pub service Files {
+    fn read(path: str) -> Option<Vec<u8>>
+}
+
+/// The HTTP adapter supplies the raw path and query separately, before decoding.
+pub struct Request {
+    pub host: str
+    pub port: u16
+    pub path: str
+    pub query: str = ""
+}
+
+/// GET and HEAD share one representation. The transport suppresses the body for HEAD.
+pub struct Reply {
+    pub status: u16
+    pub content_type: str = "text/plain; charset=utf-8"
+    pub body: Vec<u8> = []
+    pub location: str = ""
+}
+
+/// Port zero asks the operating system for a free port.
+pub fn port(raw: str) -> u16 fails { ichor.Invalid } {
+    let invalid = ichor.Invalid { message: "expected a decimal port from 0 through 65535" }
+    if raw.is_empty() || raw.len() > 5 { fail invalid }
+    let value: u64 = 0
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c < '0' || c > '9' { fail invalid }
+        value = value * 10 + (c - '0').to_u64()
+    }
+    if value > 65535 { fail invalid }
+    value.to_u16()
+}
+
+pub fn content_type(path: str) -> str {
+    match std.text.ascii_lower_str(std.path.extension_in(.Posix, path) ?? "") {
+        "html" | "htm" => "text/html; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "js" | "mjs" => "text/javascript; charset=utf-8"
+        "json" | "map" => "application/json"
+        "webmanifest" => "application/manifest+json"
+        "txt" | "md" => "text/plain; charset=utf-8"
+        "xml" if path == "rss.xml" => "application/rss+xml; charset=utf-8"
+        "xml" if path == "atom.xml" => "application/atom+xml; charset=utf-8"
+        "xml" => "application/xml; charset=utf-8"
+        "svg" => "image/svg+xml"
+        "png" => "image/png"
+        "ico" => "image/x-icon"
+        "jpg" | "jpeg" => "image/jpeg"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
+        "woff" => "font/woff"
+        "woff2" => "font/woff2"
+        "ttf" => "font/ttf"
+        "otf" => "font/otf"
+        "pdf" => "application/pdf"
+        "mp3" => "audio/mpeg"
+        "mp4" => "video/mp4"
+        "webm" => "video/webm"
+        "wasm" => "application/wasm"
+        _ => "application/octet-stream"
+    }
+}
+
+// Decode exactly once, one segment at a time. Neither encoded separators
+// nor a hidden component may reach the reader, even on a missing route.
+priv fn relative_path(raw: str) -> Option<str> {
+    if raw == "/" { return .Some("index.html") }
+    if !raw.starts_with("/") || raw.contains("//") || raw.contains("?") || raw.contains("#") { return .None }
+    let path = ""
+    for segment in std.text.split_views(raw, "/") {
+        if segment.is_empty() { continue }
+        let name = ""
+        std.enc.push_percent_decode(mut name, segment) catch { std.Malformed { .. } => return .None }
+        if name.starts_with(".") || name.contains("/") || name.contains(":") { return .None }
+        if !path.is_empty() { path.push("/") }
+        path.push(name)
+    }
+    if raw.ends_with("/") { path.push("/index.html") }
+    if (try ichor.validate_path(path)).is_err() { return .None }
+    .Some(path)
+}
+
+priv fn local_host(raw: str, port: u16) -> bool {
+    let host = std.text.ascii_lower_str(raw)
+    host == "127.0.0.1:$port" || host == "localhost:$port" ||
+        (port == 80 && host is "127.0.0.1" | "localhost")
+}
+
+/// Resolve one GET or HEAD against a local preview. The input has no authority
+/// over the root directory, and redirects stay on this server.
+pub fn serve(req: Request) -> Reply needs { Files } {
+    if !local_host(req.host, req.port) { return Reply { status: 403 } }
+    let .Some(path) = relative_path(req.path) else { return Reply { status: 400 } }
+    if Files.read(path) is .Some(bytes) {
+        return Reply { status: 200, content_type: content_type(path), body: bytes }
+    }
+    if !req.path.ends_with("/") && Files.read("$path/index.html").is_some() {
+        let location = "/"
+        std.enc.push_percent(mut location, path, .Path)
+        location.push("/")
+        if !req.query.is_empty() {
+            for c in req.query.chars() { if c < 33 || c == 127 { return Reply { status: 400 } } }
+            location.push("?")
+            location.push(req.query)
+        }
+        return Reply { status: 308, location }
+    }
+    if Files.read("404.html") is .Some(bytes) {
+        return Reply { status: 404, content_type: content_type("404.html"), body: bytes }
+    }
+    Reply { status: 404, body: std.bytes.of_str("Not found\n") }
+}

@@ -1,7 +1,10 @@
 Package {
     name: "app"
-    version: "0.1.2"
+    version: "0.2.0"
     entry: "app.main"
-    caps: [.Fs, .Stdio, .Clock, .Env]
-    deps: [Dep { name: "ichor" }]
+    caps: [.Fs, .Stdio, .Clock, .Env, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "ichor" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
 }

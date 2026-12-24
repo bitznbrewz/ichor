@@ -1,0 +1,31 @@
+namespace app
+
+priv layer TestListener: Listener {
+    fn start(root: str, port: u16) fails { ichor.Invalid, std.sys.IoError } {
+        assert root == "site/out"
+        assert port == 8000
+    }
+}
+
+test "serve checks the build directory and port before listening" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
+        assert cli(["init", "site"]) == 0
+        assert cli(["serve", "--root", "site"]) == 1
+        assert cli(["serve", "--output", "site"]) == 1
+        assert cli(["build", "--root", "site", "--output", "out"]) == 0
+        assert cli(["serve", "--root", "site", "--output", "out", "--port", "65536"]) == 1
+        assert cli(["serve", "--root", "site", "--output", "out"]) == 0
+        provide { PreviewFiles("site/out"), PreviewHttp(80) } {
+            let home = http.call(.Get, "/")
+            assert home.status == 200
+            assert home.header("Cache-Control") == .Some("no-store")
+            assert http.call(.Head, "/").status == 200
+            assert http.call(.Post, "/").status == 405
+            assert http.call(.Get, "/.daywalk-output").status == 400
+            assert http.call(.Get, "/posts/tiny-programs?a=1").header("Location") == .Some("/posts/tiny-programs/?a=1")
+            assert http.call(.Get, "/missing").status == 404
+            std.sys.write_text("site/out/.daywalk-output", "different owner")?
+            assert http.call(.Get, "/").status == 404
+        }
+    }
+}

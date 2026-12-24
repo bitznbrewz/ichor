@@ -1,12 +1,13 @@
 namespace app
 
-priv const VERSION: str = "ichor 0.1.2"
+priv const VERSION: str = "ichor 0.2.0"
 priv const USAGE: str = r#"Ichor · a static site generator written in Blood
 
   ichor init [DIR]       Start a journal, optionally with --bare
   ichor new TITLE        Write a new Markdown draft
   ichor check            Check posts, assets and links without writing
   ichor build            Check and publish into dist/
+  ichor serve            Preview a built site on 127.0.0.1
   ichor render FILE      Render a Markdown fragment to stdout (use - for stdin)
   ichor help [COMMAND]   Show command options
   ichor --version        Print the version
@@ -19,6 +20,7 @@ priv fn usage(command: str) -> str {
         "init" => "ichor init [DIR] [--bare]\n\nWrite site.sexp, content/, public/ and .gitignore in a new or empty directory.\nUse --bare to skip the two sample posts."
         "build" => "ichor build [OPTIONS]$input\n  --output DIR     Output directory, relative to the project (default dist)\n  --force          Replace an unmarked, nonempty output directory"
         "check" => "ichor check [OPTIONS]$input"
+        "serve" => "ichor serve [OPTIONS]\n\nServe the current build on 127.0.0.1. Run ichor build to refresh it.\n  --root DIR       Project directory (default .)\n  --output DIR     Built directory relative to the project (default dist)\n  --port PORT      Local port (default 8000, 0 for a free port)"
         "new" => "ichor new TITLE [OPTIONS]\n\n  --root DIR       Project directory (default .)\n  --slug SLUG      Override the filename stem\n  --tags A,B       Comma-separated tags\n  --date YYYY-MM-DD  Publication date (default today)"
         "render" => "ichor render FILE [--frontmatter] [--cards]\n\nRead - from stdin (up to 16 MiB). --frontmatter strips YAML metadata.\n--cards enables print-spec and vlan-table. No site configuration is loaded."
         "version" => VERSION
@@ -34,7 +36,7 @@ priv struct Args {
 
 priv fn command_name(s: str) -> str fails { ichor.Invalid } {
     match s {
-        "check" | "build" | "init" | "help" | "new" | "version" | "render" => s.clone()
+        "check" | "build" | "serve" | "init" | "help" | "new" | "version" | "render" => s.clone()
         "--version" | "-V" => "version"
         "--help" | "-h" => "help"
         _ => fail ichor.Invalid { message: "unknown command '$s'. Try 'ichor help'." }
@@ -46,6 +48,7 @@ priv fn accepts(command: str, key: str) -> bool {
         "init" => key == "--bare"
         "new" => key is "--root" | "--slug" | "--tags" | "--date"
         "check" => key is "--root" | "--drafts"
+        "serve" => key is "--root" | "--output" | "--port"
         "build" => key is "--root" | "--drafts" | "--output" | "--force"
         "render" => key is "--cards" | "--frontmatter"
         _ => false
@@ -72,7 +75,7 @@ priv fn parse_args(args: Vec<str>) -> Args fails { ichor.Invalid } {
         if s is "--help" | "-h" { return Args { command: "help", operand: .Some(command.clone()) } }
         if !accepts(command, s) { fail ichor.Invalid { message: "unknown option '$s' for $command" } }
         if parsed.flags.contains(s) { fail ichor.Invalid { message: "repeated option '$s'" } }
-        let value = if s is "--root" | "--slug" | "--date" | "--tags" | "--output" {
+        let value = if s is "--root" | "--slug" | "--date" | "--tags" | "--output" | "--port" {
             if i == args.len() || args[i].starts_with("--") || ichor.strip(args[i]).is_empty() {
                 fail ichor.Invalid { message: "missing value for $s" }
             }

@@ -1,7 +1,7 @@
 namespace app
 
 test "initialize, check without writing, create drafts and rebuild a site in memory" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
         assert cli(["init", "journal"]) == 0
         assert read_text("journal/.gitignore")?.lines().contains("/preview/")
         assert cli(["init", "journal"]) == 1
@@ -24,7 +24,7 @@ test "initialize, check without writing, create drafts and rebuild a site in mem
 }
 
 test "build failure never replaces the last good site" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
         assert cli(["init", "--bare"]) == 0
         assert cli(["build", "--output", "html"]) == 0
         let home = read_text("html/index.html")?
@@ -38,7 +38,7 @@ test "build failure never replaces the last good site" {
 }
 
 test "build refuses slugs, symlinks and targets that overlap the project" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
         assert cli(["init", "--bare"]) == 0
         assert cli(["new", "Bad", "--slug", "../bad"]) == 1
         assert cli(["new", "Bad", "--tags", "x,,y"]) == 1
@@ -58,7 +58,7 @@ test "build refuses slugs, symlinks and targets that overlap the project" {
 }
 
 test "render works with stdin and files without a project" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, TestListener } {
         std.sys.Stdio.Capture.feed_text("Hello **you**.")
         assert cli(["render", "-"]) == 0
         assert std.sys.Stdio.Capture.stdout_text()? == "<p>Hello <strong>you</strong>.</p>\n"
